@@ -1,0 +1,36 @@
+# ============================================================
+#  AMBIENTES A RECORRER
+#  - "ambiente_base" es el de referencia (el que se da por bueno).
+#  - Cada ambiente tiene un nombre corto (sin espacios) y su URL de inicio.
+#  - Los usuarios/claves NO van acá: van en el archivo .env
+#    (ver .env.example). Si no hay usuario en .env, se usa la
+#    sesión guardada con:  python run.py sesion --ambiente <nombre>
+# ============================================================
+
+ambiente_base: test
+
+opciones:
+  headless: false        # false = se ve el navegador mientras recorre (útil al principio)
+  timeout_ms: 20000      # cuánto espera como máximo que cargue cada pantalla
+  capturas: true         # guarda una captura de cada pantalla visitada
+  ignorar_https: true    # para ambientes internos con certificados propios
+
+ambientes:
+  # test:
+  #   url: https://COMPLETAR-URL-DE-TEST/
+  # ambiente2:
+  #   url: https://COMPLETAR/
+  # ambiente3:
+  #   url: https://COMPLETAR/
+  # ambiente4:
+  #   url: https://COMPLETAR/
+  # ambiente5:
+  #   url: https://COMPLETAR/
+  # ambiente6:
+  #   url: https://COMPLETAR/
+  # ambiente7:
+  #   url: https://COMPLETAR/
+  test:
+    url: https://rafam2.test.rafam.ec.gba.gov.ar/
+  amb2:
+    url: https://rafam2.dev.rafam.ec.gba.gov.ar/

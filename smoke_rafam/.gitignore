@@ -1,0 +1,6 @@
+.env
+sesiones/
+resultados/
+__pycache__/
+.venv/
+ejemplo_maqueta/
