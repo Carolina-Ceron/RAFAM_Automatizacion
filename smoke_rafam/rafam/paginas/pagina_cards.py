@@ -93,3 +93,12 @@ class PaginaCards:
         """Hace clic en el botón/opción 'indice_opcion' dentro de la card 'posicion_card' (1-based)."""
         card = self._cards().nth(posicion_card - 1)
         card.locator(S.CARD_OPCIONES).nth(indice_opcion).click()
+        
+    def abrir_card(self, posicion_card: int):
+        """Hace clic en la card 'posicion_card' (1-based) cuando no tiene opciones internas."""
+        card = self._cards().nth(posicion_card - 1)
+        tit = card.locator(S.CARD_TITULO)
+        if tit.count():
+            tit.first.click()
+        else:
+            card.click()

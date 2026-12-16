@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, Field
+import random
 
 load_dotenv()
 
@@ -78,6 +79,18 @@ class ComparacionVisualIA(BaseModel):
 
 # --- Cliente y funciones ---
 
+class ItemMenuIA(BaseModel):
+    texto: str
+    grupo: str | None = None
+    habilitado: bool = True
+
+
+class AnalisisMenuAside(BaseModel):
+    total_links_detectados: int = 0
+    items: list[ItemMenuIA] = Field(default_factory=list)
+    observaciones: str = ""
+
+
 class AnalizadorRAFAMIA:
     def __init__(self, api_key: str | None = None, modelo: str = MODELO_DEFAULT):
         key = api_key or os.getenv("GEMINI_API_KEY")
@@ -86,13 +99,42 @@ class AnalizadorRAFAMIA:
         self.client = genai.Client(api_key=key)
         self.modelo = modelo
 
+    def analizar_menu_aside(self, rutas_imagenes: list[str | Path]) -> dict:
+        """Extrae links, pertenencia a grupo, estado habilitado/deshabilitado y conteo."""
+        prompt = """
+Sos un asistente de QA analizando la captura del menú lateral (aside) de RAFAM2.
+Si hay varias capturas por scroll vertical del menú, consolida todos los ítems/links sin duplicar.
+
+Para cada ítem/link visible indicá:
+- texto: texto exacto del link o ítem (ej. 'Inicio', 'Reportes', 'Proveedores', 'Bienes Físicos')
+- grupo: nombre del grupo desplegable padre si está dentro de uno (ej. 'Planificación', 'Presupuesto', 'Contrataciones', 'Contabilidad'), o null si es un link directo de primer nivel
+- habilitado: true si se ve activo/seleccionable, false si se ve atenuado/gris/deshabilitado (por ejemplo en gris apagado sin acción).
+
+No incluyas como ítem los encabezados de grupo que solo despliegan submenús si no son links en sí mismos.
+Indicá en 'total_links_detectados' la cantidad total de elementos en 'items'.
+""".strip()
+
+        contenidos = [*self._cargar_imagenes(rutas_imagenes), prompt]
+        respuesta = self._generar_con_reintentos(
+            contents=contenidos,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=AnalisisMenuAside,
+                temperature=0.0,
+            ),
+        )
+        datos = AnalisisMenuAside.model_validate_json(respuesta.text or "{}").model_dump()
+        datos["total_links_detectados"] = len(datos.get("items", []))
+        return datos
+
     def _generar_con_reintentos(
         self,
         contents: list,
         config: types.GenerateContentConfig,
-        intentos: int = 3,
+        intentos: int = 5,
+        espera_inicial: float = 3.0,
     ):
-        espera = 2
+        espera = espera_inicial
         for intento in range(1, intentos + 1):
             try:
                 return self.client.models.generate_content(
@@ -105,7 +147,12 @@ class AnalizadorRAFAMIA:
                 es_temporal = codigo in {429, 500, 502, 503, 504} or "UNAVAILABLE" in str(exc)
                 if not es_temporal or intento == intentos:
                     raise
-                time.sleep(espera)
+                pausa = espera + random.uniform(0.2, 1.0)
+                print(
+                    f"[IA] {codigo or '503'} temporal en intento {intento}/{intentos}; "
+                    f"reintentando en {pausa:.1f}s..."
+                )
+                time.sleep(pausa)
                 espera *= 2
 
     def _cargar_imagenes(self, rutas_imagenes: list[str | Path]) -> list[types.Part]:

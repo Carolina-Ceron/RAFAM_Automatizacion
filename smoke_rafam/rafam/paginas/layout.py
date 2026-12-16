@@ -1,4 +1,5 @@
 """Partes que comparten todas las pantallas de RAFAM: aside, título, breadcrumb."""
+from pathlib import Path
 import re
 from urllib.parse import urlparse
 
@@ -33,33 +34,204 @@ class Layout:
         self.timeout_ms = timeout_ms
 
     # ---------- esperas ----------
-    def esperar_carga(self):
-        """Espera a que la pantalla termine de cargar (sin pedidos pendientes y sin spinner)."""
+    def esperar_carga(self, timeout_spinner: int = 10000):
+        self.page.wait_for_timeout(200)
         try:
-            self.page.wait_for_load_state("networkidle", timeout=self.timeout_ms)
-        except PWTimeout:
-            pass  # algunas pantallas hacen pedidos constantes; seguimos igual
-        try:
-            self.page.locator(S.SPINNER).first.wait_for(state="hidden", timeout=self.timeout_ms)
+            self.page.wait_for_load_state("domcontentloaded", timeout=5000)
         except PWTimeout:
             pass
 
+        # Espera hasta que no quede ningún spinner visible
+        try:
+            spinners = self.page.locator(S.SPINNER)
+            total = spinners.count()
+            for i in range(total):
+                sp = spinners.nth(i)
+                try:
+                    if sp.is_visible():
+                        sp.wait_for(state="hidden", timeout=timeout_spinner)
+                except PWTimeout:
+                    pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=3000)
+        except PWTimeout:
+            pass
+
+        self.page.wait_for_timeout(250)
+
     def hay_menu(self) -> bool:
-        print(f"Hay menu? {self.page.locator(S.ASIDE).count() > 0}")
-        return self.page.locator(S.ASIDE).count() > 0
+        tiene_aside = self.page.locator(S.ASIDE).count() > 0
+        if not tiene_aside:
+            print("Hay menu? False")
+            return False
+
+        # Evita confundir la pantalla de login con el menú autenticado
+        hay_login_password = self.page.locator("input[type='password']").count() > 0
+        if hay_login_password:
+            print("Hay menu? False (pantalla de login)")
+            return False
+
+        print("Hay menu? True")
+        return True
 
     # ---------- aside ----------
-    def expandir_menu(self, max_clics: int = 60):
-        """Abre todos los grupos del menú (Planificación, Presupuesto, Contabilidad...)."""
+    def capturar_aside(self, carpeta_destino: Path, prefijo: str = "aside") -> list[Path]:
+        """Captura el menú lateral completo (con scroll si supera el alto visible)."""
+        carpeta_destino = Path(carpeta_destino)
+        carpeta_destino.mkdir(parents=True, exist_ok=True)
+        loc = self.page.locator(S.ASIDE).first
+        if loc.count() == 0:
+            return []
+
+        self.page.evaluate("window.scrollTo(0, 0)")
+        self.page.wait_for_timeout(150)
+
+        # Busca el contenedor scrolleable real (en ancestros como .MuiDrawer-paper o descendientes)
+        # y devuelve además su rectángulo visible en el viewport para recortar sin franjas blancas.
+        def _preparar_y_medir(top_objetivo: int | None) -> dict:
+            return loc.evaluate("""(el, topObj) => {
+                const ancestros = [];
+                let curr = el.parentElement;
+                while (curr && curr !== document.body && curr !== document.documentElement) {
+                    ancestros.push(curr);
+                    curr = curr.parentElement;
+                }
+                const todos = [...ancestros.reverse(), el, ...el.querySelectorAll('*')];
+
+                let scroller = null;
+                let maxDiff = 0;
+                for (const c of todos) {
+                    const diff = c.scrollHeight - c.clientHeight;
+                    const style = window.getComputedStyle(c);
+                    const overflowOk = ['auto', 'scroll', 'overlay'].includes(style.overflowY);
+                    if (c.clientHeight > 0 && diff > 2 && (overflowOk || c.classList.contains('MuiDrawer-paper') || c.classList.contains('MuiPaper-root'))) {
+                        if (diff >= maxDiff) {
+                            maxDiff = diff;
+                            scroller = c;
+                        }
+                    }
+                }
+
+                // Si no hay un hijo/ancestro con diff claro, usar el paper/drawer si existe, o el propio el
+                const marco =
+                    ancestros.find(a => a.classList && a.classList.contains('MuiDrawer-paper')) ||
+                    ancestros.find(a => a.classList && a.classList.contains('MuiPaper-root')) ||
+                    el;
+
+                if (!scroller) {
+                    scroller = marco;
+                }
+
+                if (topObj === null) {
+                    // Resetear todos los scrolls para partir limpio desde arriba
+                    for (const c of todos) {
+                        c.scrollTop = 0;
+                    }
+                    scroller.scrollTop = 0;
+                } else {
+                    scroller.scrollTop = topObj;
+                }
+
+                const rect = marco.getBoundingClientRect();
+                return {
+                    scrollHeight: scroller.scrollHeight,
+                    clientHeight: scroller.clientHeight,
+                    scrollTop: scroller.scrollTop,
+                    clip: {
+                        x: Math.max(0, rect.x),
+                        y: Math.max(0, rect.y),
+                        width: Math.max(1, rect.width),
+                        height: Math.max(1, rect.height),
+                    }
+                };
+            }""", top_objetivo)
+
+        info = _preparar_y_medir(None)
+        self.page.wait_for_timeout(200)
+
+        scroll_h = info.get("scrollHeight", 0)
+        client_h = info.get("clientHeight", 0)
+        clip = info.get("clip") or {}
+
+        rutas: list[Path] = []
+
+        if client_h <= 0 or scroll_h <= client_h + 2:
+            ruta = carpeta_destino / f"{prefijo}_01.png"
+            try:
+                self.page.screenshot(path=str(ruta), clip=clip)
+            except Exception:
+                loc.screenshot(path=str(ruta))
+            rutas.append(ruta)
+            return rutas
+
+        paso = max(int(client_h * 0.85), 100)
+        max_top = max(scroll_h - client_h, 0)
+        top_actual = 0
+        idx = 1
+
+        while top_actual <= max_top:
+            estado = _preparar_y_medir(top_actual)
+            self.page.wait_for_timeout(200)
+            clip_actual = estado.get("clip") or clip
+
+            ruta = carpeta_destino / f"{prefijo}_{idx:02d}.png"
+            try:
+                self.page.screenshot(path=str(ruta), clip=clip_actual)
+            except Exception:
+                loc.screenshot(path=str(ruta))
+            rutas.append(ruta)
+
+            if top_actual >= max_top:
+                break
+            top_actual = min(top_actual + paso, max_top)
+            idx += 1
+
+        # Dejar todo arriba al finalizar
+        _preparar_y_medir(0)
+        return rutas
+
+    def expandir_menu(self, max_clics: int = 30):
+        """Abre cada grupo cerrado del menú una sola vez sin alternar abrir/cerrar."""
+        ya_cliqueados: set[str] = set()
         for _ in range(max_clics):
             cerrados = self.page.locator(S.ASIDE_GRUPO_CERRADO)
-            if cerrados.count() == 0:
+            total = cerrados.count()
+            if total == 0:
                 return
-            try:
-                cerrados.all()[_].click(timeout=3000)
-            except PWTimeout:
+
+            hizo_clic = False
+            for i in range(total):
+                item = cerrados.nth(i)
+                try:
+                    raw = item.evaluate("""el => {
+                        const btn = el.closest('[role="button"]') || el.parentElement || el;
+                        return (btn.innerText || btn.textContent || '');
+                    }""")
+                    primera_linea = (raw or "").splitlines()[0] if raw else ""
+                    etiqueta = _texto_limpio(primera_linea).lower()
+                except Exception:
+                    etiqueta = ""
+
+                if not etiqueta or etiqueta in ya_cliqueados:
+                    continue
+
+                try:
+                    item.scroll_into_view_if_needed(timeout=2000)
+                    item.click(timeout=3000)
+                    ya_cliqueados.add(etiqueta)
+                    self.page.wait_for_timeout(200)
+                    hizo_clic = True
+                    break
+                except PWTimeout:
+                    ya_cliqueados.add(etiqueta)
+
+            if not hizo_clic:
                 return
-            self.page.wait_for_timeout(200)
 
     def estructura_menu(self) -> list:
         """Todo el texto visible del aside, renglón por renglón (incluye grupos y
@@ -68,28 +240,45 @@ class Layout:
         return [_texto_limpio(l) for l in texto.splitlines() if _texto_limpio(l)]
 
     def links_menu(self) -> list:
-        """Opciones del aside que llevan a una pantalla: texto, href y si están deshabilitadas."""
-        crudos = self.page.eval_on_selector_all(S.ASIDE_LINKS, """els => els.map(e => ({
-            texto: e.innerText,
-            href: e.getAttribute('href'),
-            deshabilitado: e.getAttribute('aria-disabled') === 'true' || e.classList.contains('disabled')
-        }))""")
+        """Opciones del aside con su grupo padre, texto, href y estado en DOM."""
+        crudos = self.page.eval_on_selector_all(S.ASIDE_LINKS, """els => els.map(e => {
+            let grupo = null;
+            const collapse = e.closest('.MuiCollapse-root');
+            if (collapse && collapse.previousElementSibling) {
+                const rawGrupo = (collapse.previousElementSibling.innerText || collapse.previousElementSibling.textContent || '').trim();
+                const primeraLinea = rawGrupo.split('\\n').map(s => s.trim()).filter(Boolean)[0];
+                if (primeraLinea) grupo = primeraLinea;
+            }
+            const textoCrudo = (e.innerText || e.textContent || '').trim();
+            return {
+                texto: textoCrudo,
+                grupo,
+                href: e.getAttribute('href'),
+                deshabilitado: e.getAttribute('aria-disabled') === 'true' || e.classList.contains('disabled')
+            };
+        })""")
         vistos, links = set(), []
         for l in crudos:
             texto = _texto_limpio(l["texto"])
-            href = l["href"]
-            if not texto or not href or href in ("#", "javascript:void(0)") or href in vistos:
+            grupo = _texto_limpio(l.get("grupo") or "") or None
+            href = (l["href"] or "").strip()
+            if not texto or not href or href in ("#", "javascript:void(0)"):
                 continue
             if any(p in texto.lower() for p in S.TEXTOS_PROHIBIDOS):
                 continue
-            vistos.add(href)
-            links.append({"texto": texto, "href": href, "deshabilitado": l["deshabilitado"]})
+            clave = (href, (grupo or "").lower(), texto.lower())
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            links.append({
+                "texto": texto,
+                "grupo": grupo,
+                "href": href,
+                "deshabilitado": bool(l["deshabilitado"]),
+            })
         return links
 
     # ---------- encabezado de la pantalla actual ----------
-    def titulo(self) -> str:
-        loc = self.page.locator(S.TITULO_PANTALLA)
-        return _texto_limpio(loc.first.inner_text()) if loc.count() else ""
 
     def breadcrumb(self) -> list:
         items = self.page.locator(S.BREADCRUMB_ITEMS).all_inner_texts()
@@ -98,3 +287,25 @@ class Layout:
     def textos_de_error_visibles(self) -> list:
         cuerpo = self.page.locator("body").inner_text().lower()
         return [t for t in S.TEXTOS_DE_ERROR if t in cuerpo]
+    
+    def _primer_texto_visible(self, selector: str) -> str:
+        loc = self.page.locator(selector)
+        total = loc.count()
+        for i in range(total):
+            item = loc.nth(i)
+            try:
+                if item.is_visible():
+                    texto = _texto_limpio(item.inner_text())
+                    if texto:
+                        return texto
+            except Exception:
+                continue
+        return ""
+
+    def titulo(self) -> str:
+        titulo_heading = self._primer_texto_visible(S.TITULO_PANTALLA)
+        if titulo_heading:
+            return titulo_heading
+        if hasattr(S, "TITULO_PANTALLA_P"):
+            return self._primer_texto_visible(S.TITULO_PANTALLA_P)
+        return ""
