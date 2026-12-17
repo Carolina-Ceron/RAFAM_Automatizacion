@@ -17,7 +17,11 @@ ASIDE = "ul.MuiList-root"
 ASIDE_GRUPO_CERRADO = 'ul .MuiSvgIcon-root'
 # Opciones del menú que llevan a una pantalla
 # ASIDE_LINKS = "ul a[href]"
-ASIDE_LINKS = ".MuiCollapse-root a[href]"
+ASIDE_LINKS = (
+    f"{ASIDE} a[href], "
+    f"{ASIDE} .MuiListItem-button, "
+    f'{ASIDE} [role="button"]'
+)
 
 # ---------- Encabezado de cada pantalla ----------
 # Encabezado de cada pantalla

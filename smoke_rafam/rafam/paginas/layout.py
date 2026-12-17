@@ -249,12 +249,30 @@ class Layout:
                 const primeraLinea = rawGrupo.split('\\n').map(s => s.trim()).filter(Boolean)[0];
                 if (primeraLinea) grupo = primeraLinea;
             }
-            const textoCrudo = (e.innerText || e.textContent || '').trim();
+
+            const h5 = e.querySelector('h5');
+            const textoCrudo = (
+                (h5 && (h5.innerText || h5.textContent)) ||
+                (e.innerText || e.textContent || '')
+            ).trim().split('\\n')[0] || '';
+
+            const itemBtn = e.closest('.MuiListItem-button, [role="button"]') || e;
+            const deshabilitado = (
+                e.getAttribute('aria-disabled') === 'true' ||
+                itemBtn.getAttribute('aria-disabled') === 'true' ||
+                e.hasAttribute('disabled') ||
+                itemBtn.hasAttribute('disabled') ||
+                e.classList.contains('disabled') ||
+                e.classList.contains('Mui-disabled') ||
+                itemBtn.classList.contains('disabled') ||
+                itemBtn.classList.contains('Mui-disabled')
+            );
+
             return {
                 texto: textoCrudo,
                 grupo,
-                href: e.getAttribute('href'),
-                deshabilitado: e.getAttribute('aria-disabled') === 'true' || e.classList.contains('disabled')
+                href: e.getAttribute('href') || '',
+                deshabilitado
             };
         })""")
         vistos, links = set(), []
@@ -262,7 +280,10 @@ class Layout:
             texto = _texto_limpio(l["texto"])
             grupo = _texto_limpio(l.get("grupo") or "") or None
             href = (l["href"] or "").strip()
-            if not texto or not href or href in ("#", "javascript:void(0)"):
+            if not texto:
+                continue
+            deshabilitado = bool(l["deshabilitado"])
+            if not deshabilitado and (not href or href in ("#", "javascript:void(0)")):
                 continue
             if any(p in texto.lower() for p in S.TEXTOS_PROHIBIDOS):
                 continue

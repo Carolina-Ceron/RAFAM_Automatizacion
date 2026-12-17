@@ -62,6 +62,8 @@ def _enlazar_menu_ia_con_dom(items_ia: list[dict], links_dom: list[dict], textos
         href = (match_dom or {}).get("href", "")
         deshabilitado_dom = bool((match_dom or {}).get("deshabilitado", False))
         deshabilitado_ia = not bool(item.get("habilitado", True))
+        deshabilitado_final = deshabilitado_ia or deshabilitado_dom
+        item["habilitado"] = not deshabilitado_final
         ruta_menu = f"{grupo} > {texto}" if grupo else texto
 
         resultado.append({
@@ -69,10 +71,10 @@ def _enlazar_menu_ia_con_dom(items_ia: list[dict], links_dom: list[dict], textos
             "grupo": grupo,
             "ruta_menu": ruta_menu,
             "href": href,
-            "deshabilitado": deshabilitado_ia or deshabilitado_dom,
+            "deshabilitado": deshabilitado_final,
         })
 
-    # --- CAMBIO 1: rescatar ítems navegables del DOM que la IA haya omitido ---
+    # --- CAMBIO 1: rescatar ítems del DOM que la IA haya omitido ---
     claves_incluidas = {_clave_menu(r["grupo"], r["texto"]) for r in resultado}
     for l in links_dom:
         texto = re.sub(r"\s+", " ", l.get("texto") or "").strip()
@@ -84,15 +86,25 @@ def _enlazar_menu_ia_con_dom(items_ia: list[dict], links_dom: list[dict], textos
         clave = _clave_menu(grupo, texto)
         href = (l.get("href") or "").strip()
         deshabilitado = bool(l.get("deshabilitado", False))
-        if clave not in claves_incluidas and href and not deshabilitado:
-            claves_incluidas.add(clave)
-            resultado.append({
-                "texto": texto,
-                "grupo": grupo,
-                "ruta_menu": f"{grupo} > {texto}" if grupo else texto,
-                "href": href,
-                "deshabilitado": False,
-            })
+        if clave not in claves_incluidas:
+            if href and not deshabilitado:
+                claves_incluidas.add(clave)
+                resultado.append({
+                    "texto": texto,
+                    "grupo": grupo,
+                    "ruta_menu": f"{grupo} > {texto}" if grupo else texto,
+                    "href": href,
+                    "deshabilitado": False,
+                })
+            elif deshabilitado:
+                claves_incluidas.add(clave)
+                resultado.append({
+                    "texto": texto,
+                    "grupo": grupo,
+                    "ruta_menu": f"{grupo} > {texto}" if grupo else texto,
+                    "href": "",
+                    "deshabilitado": True,
+                })
     return resultado
 
 class Recorredor:
