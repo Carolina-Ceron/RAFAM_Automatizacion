@@ -276,10 +276,12 @@ class Recorredor:
 
             cards_leidas = self.cards.leer_cards()
             for card in cards_leidas:
+                if card["estado"] == "dudosa":
+                    self._log(f"   ?? Revisar a mano el estado de la card '{card['titulo']}'")
                 opciones_recorridas = []
                 for op_card in card["opciones"]:
                     item = dict(op_card)
-                    if op_card["habilitado"]:
+                    if op_card["estado"] != "deshabilitada" and card["estado"] != "deshabilitada":
                         item["destino"] = self._abrir_opcion_card(
                             url_pantalla=url_pantalla,
                             posicion_card=card["posicion"],
@@ -294,7 +296,7 @@ class Recorredor:
                 card["destino"] = None
 
                 # --- CAMBIO 2: probar clic en cards habilitadas sin subopciones ---
-                if card.get("habilitada") and not opciones_recorridas:
+                if card["estado"] != "deshabilitada" and not opciones_recorridas:
                     card["destino"] = self._probar_card_sin_subopciones(
                         url_pantalla=url_pantalla,
                         posicion_card=card["posicion"],
@@ -315,7 +317,12 @@ class Recorredor:
             self.monitor.tomar()
             self.cards.abrir_opcion_card(posicion_card, indice_opcion)
             self.layout.esperar_carga()
-            return self._foto_pantalla(nombre_base)
+            foto = self._foto_pantalla(nombre_base)
+            if self.page.url == url_pantalla:
+                foto["estado"] = "ERROR"
+                foto["errores"].append("Se hizo clic en la opción y no abrió otra pantalla")
+                self._ir(url_pantalla)  # recarga, por si quedó algo abierto encima
+            return foto
         except Exception as e:
             return {
                 "estado": "ERROR",
@@ -327,33 +334,26 @@ class Recorredor:
             }
             
 
-    def _probar_card_sin_subopciones(self, url_pantalla: str, posicion_card: int, titulo_card: str, nombre_base: str) -> dict | None:
-        url_antes = self.page.url
-        titulo_antes = self.layout.titulo()
+    def _probar_card_sin_subopciones(self, url_pantalla: str, posicion_card: int, titulo_card: str, nombre_base: str) -> dict:
+        """Entra a una card que es un link en sí misma. Si no abre nada, queda anotado como error."""
         try:
             if self.page.url != url_pantalla:
                 self._ir(url_pantalla)
             self.monitor.tomar()
-            # Si PaginaCards ya tiene un método para clicar la card por posición, usalo acá;
-            # si no, podés clicar la card en su contenedor por posición:
             self.cards.abrir_card(posicion_card)
             self.layout.esperar_carga()
-
-            bloqueado = bool(self.layout.textos_de_error_visibles())
-            url_despues = self.page.url
-            titulo_despues = self.layout.titulo()
-
-            if not bloqueado and (url_despues != url_antes or (titulo_despues and titulo_despues != titulo_antes)):
-                foto = self._foto_pantalla(nombre_base)
-                self._ir(url_pantalla)
-                return foto
-
-            # Si no navegó o mostró bloqueo/aviso, la marcamos sin acceso efectivo
-            return None
-        except Exception:
-            try:
-                if self.page.url != url_pantalla:
-                    self._ir(url_pantalla)
-            except Exception:
-                pass
-            return None
+            foto = self._foto_pantalla(nombre_base)
+            if self.page.url == url_pantalla:
+                foto["estado"] = "ERROR"
+                foto["errores"].append("Se hizo clic en la card y no abrió otra pantalla")
+                self._ir(url_pantalla)  # recarga, por si quedó algo abierto encima
+            return foto
+        except Exception as e:
+            return {
+                "estado": "ERROR",
+                "errores": [f"No se pudo abrir la card '{titulo_card}': {type(e).__name__}"],
+                "ruta": "",
+                "titulo": "",
+                "breadcrumb": [],
+                "advertencias": [],
+            }
