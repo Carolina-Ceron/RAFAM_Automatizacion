@@ -15,7 +15,6 @@ from .paginas.layout import Layout, ruta_relativa
 from .paginas.login import PaginaLogin
 from .paginas.pagina_cards import PaginaCards
 from . import selectores as S
-from .analizador_ia import AnalizadorRAFAMIA
 
 class SesionNoIniciada(Exception):
     pass
@@ -24,107 +23,38 @@ class SesionNoIniciada(Exception):
 def _nombre_archivo(texto: str) -> str:
     return re.sub(r"[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ_-]+", "_", texto)[:80].strip("_")
 
-def _clave_menu(grupo: str | None, texto: str) -> tuple[str, str]:
-    return ((grupo or "").strip().lower(), (texto or "").strip().lower())
 
-
-def _enlazar_menu_ia_con_dom(items_ia: list[dict], links_dom: list[dict], textos_prohibidos: list[str]) -> list[dict]:
-    """Combina los ítems de la IA con los href del DOM priorizando (grupo, texto)."""
-    mapa_exacto: dict[tuple[str, str], dict] = {}
-    mapa_por_texto: dict[str, list[dict]] = {}
-
-    for l in links_dom:
-        clave = _clave_menu(l.get("grupo"), l.get("texto", ""))
-        mapa_exacto.setdefault(clave, l)
-        mapa_por_texto.setdefault(clave[1], []).append(l)
-
-    usados_por_texto: dict[str, int] = {}
-    resultado: list[dict] = []
-
-    for item in items_ia:
-        texto = re.sub(r"\s+", " ", item.get("texto") or "").strip()
-        grupo = re.sub(r"\s+", " ", item.get("grupo") or "").strip() or None
-        if not texto:
-            continue
-        if any(p in texto.lower() for p in textos_prohibidos):
-            continue
-
-        clave = _clave_menu(grupo, texto)
-        match_dom = mapa_exacto.get(clave)
-
-        if not match_dom and clave[1] in mapa_por_texto:
-            candidatos = mapa_por_texto[clave[1]]
-            idx = usados_por_texto.get(clave[1], 0)
-            if idx < len(candidatos):
-                match_dom = candidatos[idx]
-                usados_por_texto[clave[1]] = idx + 1
-
-        href = (match_dom or {}).get("href", "")
-        deshabilitado_dom = bool((match_dom or {}).get("deshabilitado", False))
-        deshabilitado_ia = not bool(item.get("habilitado", True))
-        deshabilitado_final = deshabilitado_ia or deshabilitado_dom
-        item["habilitado"] = not deshabilitado_final
-        ruta_menu = f"{grupo} > {texto}" if grupo else texto
-
-        resultado.append({
-            "texto": texto,
+def _armar_opciones_menu(links: list[dict]) -> list[dict]:
+    """Opciones del aside en orden. Antes de los links de cada grupo agrega el título del
+    grupo (ej. 'Presupuesto'): no lleva a ninguna pantalla, pero su nombre también se controla."""
+    ya_estan = {l["texto"].lower() for l in links if not l.get("grupo")}
+    opciones = []
+    for l in links:
+        grupo = l.get("grupo")
+        if grupo and grupo.lower() not in ya_estan:
+            ya_estan.add(grupo.lower())
+            opciones.append({"tipo": "grupo", "texto": grupo, "grupo": None,
+                             "ruta_menu": grupo, "href": "", "deshabilitado": False})
+        opciones.append({
+            "tipo": "link" if l["href"] else "grupo",
+            "texto": l["texto"],
             "grupo": grupo,
-            "ruta_menu": ruta_menu,
-            "href": href,
-            "deshabilitado": deshabilitado_final,
+            "ruta_menu": f"{grupo} > {l['texto']}" if grupo else l["texto"],
+            "href": l["href"],
+            "deshabilitado": l["deshabilitado"],
         })
+    return opciones
 
-    # --- CAMBIO 1: rescatar ítems del DOM que la IA haya omitido ---
-    claves_incluidas = {_clave_menu(r["grupo"], r["texto"]) for r in resultado}
-    for l in links_dom:
-        texto = re.sub(r"\s+", " ", l.get("texto") or "").strip()
-        grupo = re.sub(r"\s+", " ", l.get("grupo") or "").strip() or None
-        if not texto:
-            continue
-        if any(p in texto.lower() for p in textos_prohibidos):
-            continue
-        clave = _clave_menu(grupo, texto)
-        href = (l.get("href") or "").strip()
-        deshabilitado = bool(l.get("deshabilitado", False))
-        if clave not in claves_incluidas:
-            if href and not deshabilitado:
-                claves_incluidas.add(clave)
-                resultado.append({
-                    "texto": texto,
-                    "grupo": grupo,
-                    "ruta_menu": f"{grupo} > {texto}" if grupo else texto,
-                    "href": href,
-                    "deshabilitado": False,
-                })
-            elif deshabilitado:
-                claves_incluidas.add(clave)
-                resultado.append({
-                    "texto": texto,
-                    "grupo": grupo,
-                    "ruta_menu": f"{grupo} > {texto}" if grupo else texto,
-                    "href": "",
-                    "deshabilitado": True,
-                })
-    return resultado
 
 class Recorredor:
     def __init__(self, page, monitor, conf: Configuracion, ambiente: Ambiente,
-                 carpeta_capturas: Path, carpeta_reporte: Path,
-                 ia: AnalizadorRAFAMIA | None = None):
+                 carpeta_capturas: Path, carpeta_reporte: Path):
         self.page, self.monitor, self.conf, self.ambiente = page, monitor, conf, ambiente
         self.layout = Layout(page, conf.timeout_ms)
         self.cards = PaginaCards(page)
         self.carpeta_capturas = carpeta_capturas
         self.carpeta_reporte = carpeta_reporte
         self.contador = 0
-        if ia is not None:
-            self.ia = ia
-        else:
-            try:
-                self.ia = AnalizadorRAFAMIA()
-            except Exception as exc:
-                self._log(f"IA no inicializada ({exc}); se usa solo DOM")
-                self.ia = None
 
     # ---------- helpers ----------
     def _ir(self, url: str):
@@ -166,55 +96,24 @@ class Recorredor:
 
 
     def _obtener_menu_aside(self) -> tuple[dict, list[dict]]:
+        """Lee el menú directo de la página (sin IA), para que dé siempre el mismo resultado."""
         if not self.layout.hay_menu():
-            vacio = {
-                "total_links_detectados": 0,
-                "items": [],
-                "observaciones": "Sin menú autenticado (posible pantalla de login)",
-                "capturas": [],
-            }
-            return vacio, []
+            return {"total_links_detectados": 0, "capturas": [],
+                    "observaciones": "Sin menú autenticado (posible pantalla de login)"}, []
 
         capturas = self.layout.capturar_aside(self.carpeta_capturas / "aside", prefijo="aside")
-        links_dom = self.layout.links_menu()
+        opciones = _armar_opciones_menu(self.layout.links_menu())
 
-        analisis_ia = None
-        if self.ia and capturas:
-            try:
-                analisis_ia = self.ia.analizar_menu_aside(capturas)
-                analisis_ia["capturas"] = [
-                    p.relative_to(self.carpeta_reporte).as_posix() for p in capturas
-                ]
-            except Exception as exc:
-                self._log(f"Aviso analizando menú con IA: {exc}")
-
-        if analisis_ia and analisis_ia.get("items"):
-            opciones = _enlazar_menu_ia_con_dom(
-                analisis_ia["items"],
-                links_dom,
-                S.TEXTOS_PROHIBIDOS,
-            )
-            return analisis_ia, opciones
-
-        respaldo_menu = {
-            "total_links_detectados": len(links_dom),
-            "items": [],
-            "observaciones": "Obtenido desde DOM sin análisis IA",
+        # Control: cada renglón que se ve en el aside tiene que estar en la lista.
+        renglones = self.layout.estructura_menu()
+        if len(renglones) != len(opciones):
+            self._log(f"?? El aside muestra {len(renglones)} renglones y se leyeron {len(opciones)}: revisar a mano")
+        return {
+            "total_links_detectados": len(opciones),
+            "observaciones": "Leído directo de la página",
             "capturas": [p.relative_to(self.carpeta_reporte).as_posix() for p in capturas],
-        }
-        opciones_dom = [
-            {
-                "texto": l["texto"],
-                "grupo": l.get("grupo"),
-                "ruta_menu": f"{l['grupo']} > {l['texto']}" if l.get("grupo") else l["texto"],
-                "href": l["href"],
-                "deshabilitado": l["deshabilitado"],
-            }
-            for l in links_dom
-        ]
-        return respaldo_menu, opciones_dom
-    
-    
+        }, opciones
+
     def _log(self, msg):
         print(f"  [{self.ambiente.nombre}] {msg}", flush=True)
 
@@ -245,7 +144,7 @@ class Recorredor:
             "menu_aside": menu_aside,
             "opciones": [],
         }
-        self._log(f"{len(links)} opciones en el menú (total IA: {menu_aside.get('total_links_detectados', len(links))})")
+        self._log(f"{len(links)} opciones en el menú")
 
         for n, link in enumerate(links, 1):
             etiqueta = link.get("ruta_menu") or link["texto"]
@@ -257,6 +156,7 @@ class Recorredor:
         href = (link.get("href") or "").strip()
         ruta = ruta_relativa(urljoin(self.ambiente.url, href), self.ambiente.url) if href else ""
         opcion = {
+            "tipo": link.get("tipo", "link"),
             "texto": link["texto"],
             "grupo": link.get("grupo"),
             "ruta_menu": link.get("ruta_menu") or link["texto"],
