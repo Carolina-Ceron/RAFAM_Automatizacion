@@ -32,6 +32,14 @@ def _texto_cartel(pantalla: dict) -> str:
     return f"Cartel: {pantalla['cartel']}{aviso}"
 
 
+def _valor(pantalla: dict, campo: str):
+    """Lo que se compara. El saludo de Inicio ("Hola, usuario") cambia según quién entró: no es una diferencia."""
+    v = pantalla.get(campo)
+    if campo == "titulo" and pantalla.get("ruta") == "/" and re.match(r"Hola,\s*\S", v or ""):
+        return "Hola, (usuario)"
+    return v
+
+
 def _etiqueta_menu(op: dict) -> str:
     g, t = _limpio(op.get("grupo")), _limpio(op.get("texto"))
     return f"{g} > {t}" if g else t
@@ -177,7 +185,7 @@ class Comparacion:
         if (pb.get("cartel") or "") != (po.get("cartel") or ""):
             self._agregar("Distinto: Cartel de error", donde, _texto_cartel(pb), _texto_cartel(po), cap)
         for campo, nombre in CAMPOS_PANTALLA:
-            if pb.get(campo) != po.get(campo):
+            if _valor(pb, campo) != _valor(po, campo):
                 self._agregar(f"Distinto: {nombre}", donde, pb.get(campo), po.get(campo), cap)
 
     # ---------- 3) cards y sus links ----------

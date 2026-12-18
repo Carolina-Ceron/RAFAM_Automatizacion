@@ -305,6 +305,16 @@ class Layout:
         items = self.page.locator(S.BREADCRUMB_ITEMS).all_inner_texts()
         return [_texto_limpio(i) for i in items if _texto_limpio(i)]
 
+    def versiones(self) -> dict:
+        """Versión de Front y Back, del pie del menú. Si no las encuentra, devuelve {}."""
+        renglones = self.page.locator(S.VERSIONES).all_text_contents()
+        encontradas = {}
+        for r in renglones:
+            m = re.search(r"Versi[oó]n (Front|Back):\s*(\S+)", r)
+            if m:
+                encontradas[m.group(1).lower()] = m.group(2)
+        return encontradas
+
     def textos_de_error_visibles(self) -> list:
         cuerpo = self.page.locator("body").inner_text().lower()
         return [t for t in S.TEXTOS_DE_ERROR if t in cuerpo]

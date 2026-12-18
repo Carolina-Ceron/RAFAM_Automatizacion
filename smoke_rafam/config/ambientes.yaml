@@ -37,5 +37,6 @@ ambientes:
   #   url: https://COMPLETAR/
   test:
     url: https://rafam2.test.rafam.ec.gba.gov.ar/
-  amb2:
-    url: https://rafam2.dev.rafam.ec.gba.gov.ar/
+  ambienteBeta1:
+    #url: https://www.r2.beta1.rafam.ec.gba.gov.ar
+    url: https://rafam2.dev.rafam.ec.gba.gov.ar

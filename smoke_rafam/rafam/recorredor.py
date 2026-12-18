@@ -81,6 +81,8 @@ class Recorredor:
         """Carga una pantalla. Si no responde bien, espera y la vuelve a cargar (nunca repite un clic)."""
         if ruta_prohibida(url):
             raise AccionProhibida(f"Ruta prohibida: {url}")
+        if self.candado:
+            self.candado.revisar_freno()
         ruta = ruta_relativa(url, self.ambiente.url)
         # Con varias fallas seguidas el ambiente está caído: no se espera más en cada pantalla.
         caido = self._fallas_seguidas >= FALLAS_SEGUIDAS_MAX
@@ -157,6 +159,8 @@ class Recorredor:
             errores.append("La pantalla no muestra título")
         bloqueados = self.candado.tomar() if self.candado else []
         consultas = self.candado.tomar_consultas() if self.candado else []
+        if self.candado:
+            self.candado.revisar_freno()
         # Las estadísticas y el monitoreo se cortan siempre y no afectan lo que se ve.
         importan = [p for p in bloqueados if " analytics." not in p and " sentry." not in p]
         if importan and errores:
@@ -239,6 +243,7 @@ class Recorredor:
             "ambiente": self.ambiente.nombre,
             "url": self.ambiente.url,
             "fecha": datetime.now().isoformat(timespec="seconds"),
+            "versiones": self.layout.versiones(),
             "estructura_menu": self.layout.estructura_menu(),
             "menu_aside": menu_aside,
             "opciones": [],
@@ -257,6 +262,7 @@ class Recorredor:
             self._log(f"   {veces} x {pedido}")
         for url in foto["pedidos_permitidos"]:
             self._log(f"Permitido por consola en esta corrida: GET {url}")
+        self.candado.revisar_freno()        # por si lo intentó la última pantalla
         return foto
 
     def _recorrer_opcion(self, link: dict) -> dict:

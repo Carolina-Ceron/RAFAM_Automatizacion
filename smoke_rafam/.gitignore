@@ -5,3 +5,4 @@ capturas/
 __pycache__/
 .venv/
 ejemplo_maqueta/
+ambientes.yaml

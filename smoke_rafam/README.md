@@ -60,12 +60,35 @@ Resultados en `resultados/<fecha_hora>/`:
 > o "pasar" por el motivo equivocado. Si test tiene pantallas con error, el comando `base`
 > lo avisa y el reporte también.
 
+### El reporte
+
+`reporte_unificado.html` junta todo: resumen con versiones, la tabla de funcionalidades y, al hacer clic en una fila,
+sus diferencias con la captura. Con el filtro **Solo diferencias** queda a la vista únicamente lo distinto.
+
+Si en la carpeta de la corrida hay un `aclaraciones.json`, se agrega. Es opcional: si no está, se ignora.
+Como se escribe después de correr, hay que rehacer el reporte (tarda segundos y no recorre nada):
+
+```bash
+python run.py reporte                              # la última corrida
+python run.py reporte --corrida 2026-12-18_17-13   # una en particular
+```
+
 ### Si se corta un pedido de datos (GET)
 
 El candado corta también los GET que tienen una palabra prohibida en la dirección (ej. `?permite_agregar=true`).
 Al final de cada ambiente se pregunta por consola si se permite; con `s` se vuelven a abrir solo esas pantallas.
 La respuesta vale para esa corrida y después se olvida. En un ambiente real se pregunta siempre de nuevo.
 Por los POST, PUT, PATCH y DELETE **nunca se pregunta: están prohibidos**.
+
+### Freno de seguridad
+
+Si una pantalla intenta mandarle a RAFAM un POST, PUT, PATCH o DELETE, el pedido se corta y **se detiene todo**,
+también los ambientes que faltaban. Los de sentry y analytics se cortan pero no frenan: no son de RAFAM.
+
+### Lista de GET para desarrollo
+
+En la carpeta de cada ambiente queda `pedidos_get.json`: las rutas que se consultaron, con los nombres de los
+filtros (sin sus valores) y cuántas veces. Sirve para que desarrollo confirme que ninguna modifica datos.
 
 ### Carteles de error
 

@@ -9,6 +9,9 @@ Punto de entrada. Comandos:
                                               (los reales no: hay que nombrarlos con --ambientes y confirmar)
   python run.py comparar --ambientes ambiente2 ambiente5   -> solo esos
   python run.py foto                       -> rehace la "foto" con lo último de cada ambiente, sin recorrer nada
+  python run.py reporte                    -> rehace el reporte unificado de la última corrida, sin recorrer nada
+                                              (si en su carpeta hay un aclaraciones.json, lo agrega)
+  python run.py reporte --corrida 2026-12-18_17-13   -> el de esa corrida
   python run.py todo                       -> base + comparar, en una sola corrida
 """
 import argparse
@@ -21,7 +24,8 @@ from rafam.config import CARPETA_RESULTADOS, CARPETA_SESIONES, cargar_configurac
 from rafam.navegador import abrir_pagina
 from rafam.recorredor import Recorredor
 from rafam.reporte import generar_reporte
-from rafam.seguridad import Permisos
+from rafam.reporte_unificado import generar_unificado, leer_aclaraciones
+from rafam.seguridad import FrenoDeSeguridad, Permisos
 
 
 def guardar_json(ruta, datos):
@@ -44,7 +48,18 @@ def recorrer_ambiente(conf, ambiente, carpeta):
         rec = Recorredor(page, monitor, conf, ambiente,
                          carpeta_capturas=carpeta / ambiente.nombre / "capturas",
                          carpeta_reporte=carpeta)
-        return rec.recorrer()
+        try:
+            return rec.recorrer()
+        finally:        # se guarda siempre, también si el recorrido se cortó
+            if monitor.candado.cerrado:
+                guardar_json(carpeta / ambiente.nombre / "pedidos_get.json", monitor.candado.lecturas())
+
+
+def avisar_freno(ambiente, freno) -> str:
+    aviso = f"FRENO DE SEGURIDAD: una pantalla intentó escribir en RAFAM y se detuvo todo. Pedido cortado: {freno}"
+    print(f"\n!! [{ambiente.nombre}] {aviso}")
+    print("!! No llegó a RAFAM. No vuelvas a correr hasta saber qué pantalla lo hizo (son los últimos renglones de arriba).")
+    return aviso
 
 
 # ------------------------- ambientes reales -------------------------
@@ -112,7 +127,11 @@ def cmd_base(conf, args) -> bool:
     amb = conf.ambiente(conf.ambiente_base)
     print(f"Recorriendo ambiente base: {amb.nombre}")
     carpeta = CARPETA_RESULTADOS / "base"
-    foto = recorrer_ambiente(conf, amb, carpeta)
+    try:
+        foto = recorrer_ambiente(conf, amb, carpeta)
+    except FrenoDeSeguridad as e:
+        avisar_freno(amb, e)
+        raise SystemExit("No se guardó la foto ni se siguió con otros ambientes.")
     problemas = errores_propios(foto)
     destino = archivo_con_errores(conf) if problemas else archivo_base(conf)
     if problemas:
@@ -157,16 +176,62 @@ def cmd_comparar(conf, args):
             resultados[nombre] = {"diferencias": difs, "error": None}
             fotos[nombre] = foto
             print(f"  -> {len(difs)} diferencias")
+        except FrenoDeSeguridad as e:
+            resultados[nombre] = {"diferencias": [], "error": avisar_freno(amb, e)}
+            break               # no se sigue con los demás ambientes
         except Exception as e:  # un ambiente caído no frena a los demás
             resultados[nombre] = {"diferencias": [], "error": str(e).splitlines()[0]}
             print(f"  -> NO SE PUDO RECORRER: {e}")
     guardar_json(carpeta / "diferencias.json", resultados)
+    guardar_json(carpeta / "base.json", base)       # la referencia que se usó, para poder rehacer el reporte
     reporte = carpeta / "reporte.html"
     generar_reporte(reporte, conf.ambiente_base, resultados, errores_propios(base) + carteles(base))
     caidos = {n: r["error"] for n, r in resultados.items() if r["error"]}
     generar_foto(carpeta / "foto_ambientes.html", base, fotos, caidos)
     print(f"\nFoto de ambientes: {carpeta / 'foto_ambientes.html'}")
     print(f"Detalle de diferencias: {reporte}")
+    print(f"REPORTE UNIFICADO: {armar_unificado(carpeta, base, fotos, resultados)}")
+
+
+def armar_unificado(carpeta, base, fotos, resultados):
+    salida = carpeta / "reporte_unificado.html"
+    generar_unificado(salida, base, fotos, resultados, errores_propios(base) + carteles(base), leer_aclaraciones(carpeta))
+    return salida
+
+
+def base_de_la_corrida(conf, carpeta, fotos):
+    """La referencia con la que se comparó. Las corridas viejas no la guardaban: se busca la foto de
+    test más nueva que sea anterior a la corrida."""
+    if (carpeta / "base.json").exists():
+        return leer_json(carpeta / "base.json")
+    candidatas = [leer_json(a) for a in (archivo_base(conf), archivo_base(conf).with_name(f"{conf.ambiente_base}_anterior.json")) if a.exists()]
+    if not candidatas:
+        raise SystemExit("Falta la foto del ambiente base:  python run.py base")
+    inicio = min(f["fecha"] for f in fotos.values())
+    previas = [b for b in candidatas if b["fecha"] <= inicio]
+    if not previas:
+        print("ATENCIÓN: la foto de test es posterior a esa corrida; las diferencias pueden no ser las mismas que se vieron ese día.")
+    return max(previas or candidatas, key=lambda b: b["fecha"])
+
+
+def cmd_reporte(conf, args):
+    """Rehace el reporte unificado con lo que ya está guardado. No abre el navegador."""
+    corridas = sorted({a.parent.parent for a in CARPETA_RESULTADOS.glob("[0-9]*/*/foto.json")})
+    if args.corrida:
+        corridas = [c for c in corridas if c.name == args.corrida]
+    if not corridas:
+        raise SystemExit(f"No hay ninguna corrida terminada{' con el nombre ' + args.corrida if args.corrida else ''} en {CARPETA_RESULTADOS}")
+    carpeta = corridas[-1]
+    fotos = {a.parent.name: leer_json(a) for a in sorted(carpeta.glob("*/foto.json"))}
+    base = base_de_la_corrida(conf, carpeta, fotos)
+    resultados = {n: {"diferencias": Comparacion(base, f).ejecutar(), "error": None} for n, f in fotos.items()}
+    if (carpeta / "diferencias.json").exists():
+        for n, r in leer_json(carpeta / "diferencias.json").items():
+            if n not in fotos:              # los que no se pudieron recorrer
+                resultados[n] = {"diferencias": [], "error": r.get("error") or "No se guardó su foto"}
+    salida = armar_unificado(carpeta, base, fotos, resultados)
+    print("Con aclaraciones" if (carpeta / "aclaraciones.json").exists() else "Sin aclaraciones (no hay aclaraciones.json)")
+    print(f"REPORTE UNIFICADO: {salida}")
 
 
 def cmd_foto(conf, args):
@@ -198,6 +263,7 @@ def main():
     sub.add_parser("base").add_argument("--aceptar-errores", action="store_true",
                                         help="usar como referencia la última foto que tuvo errores")
     sub.add_parser("foto")
+    sub.add_parser("reporte").add_argument("--corrida", help="carpeta de resultados, ej. 2026-12-18_17-13 (si no, la última)")
     for nombre in ("comparar", "todo"):
         c = sub.add_parser(nombre); c.add_argument("--ambientes", nargs="*")
     for s_ in sub.choices.values():
@@ -208,7 +274,7 @@ def main():
         conf.headless = True
     if args.comando in ("comparar", "todo") or (args.comando == "base" and not args.aceptar_errores):
         elegir_ambientes(conf, args)
-    {"sesion": cmd_sesion, "base": cmd_base, "comparar": cmd_comparar, "foto": cmd_foto, "todo": cmd_todo}[args.comando](conf, args)
+    {"sesion": cmd_sesion, "base": cmd_base, "comparar": cmd_comparar, "foto": cmd_foto, "reporte": cmd_reporte, "todo": cmd_todo}[args.comando](conf, args)
 
 
 if __name__ == "__main__":

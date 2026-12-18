@@ -24,6 +24,8 @@ ASIDE_LINKS = (
     f'{ASIDE} [role="button"]'
 )
 
+VERSIONES = ".MuiDrawer-root p"      # ej: "Versión Front: 4.38.25-deploy_test"
+
 # ---------- Encabezado de cada pantalla ----------
 # Encabezado de cada pantalla
 TITULO_PANTALLA = "h1, h2, h3, h4"

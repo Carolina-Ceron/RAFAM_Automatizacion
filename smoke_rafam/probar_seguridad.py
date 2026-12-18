@@ -10,6 +10,7 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from playwright.sync_api import sync_playwright
 
@@ -125,6 +126,7 @@ def main():
         preguntas = []
         respuesta = lambda texto: preguntas.append(texto) or "n"
         candado = seg.Candado(contexto, seg.Permisos(lambda texto: respuesta(texto)))
+        candado.frena = False       # la página falsa intenta escribir todo el tiempo: el freno se prueba en el paso 6
         boton = page.locator("button", has_text="Listado COMR")
         revisar("sin candado no se puede hacer ningún clic", se_niega(lambda: seg.clic_seguro(boton, seg.ZONA_CARDS, candado)))
 
@@ -174,6 +176,25 @@ def main():
         page.wait_for_timeout(700)
         revisar(f"pasa solo ese GET; los POST, PUT, PATCH y DELETE a la misma dirección no {sorted(set(ESCRITURAS))}",
                 set(ESCRITURAS) == {"GET /api/consulta?accion=eliminar"})
+        leidos = candado.lecturas()
+        revisar("la lista de GET no guarda los valores de los filtros",
+                any(x["filtros"] == ["accion"] for x in leidos) and "eliminar" not in str(leidos))
+
+        print("6) Freno")
+        candado.frena = True
+        try:
+            rec._recorrer_opcion({"texto": "Configuración", "grupo": "Tesorería", "href": "/lista"})
+            freno = False
+        except seg.FrenoDeSeguridad:
+            freno = True
+        revisar("si una pantalla intenta escribir, se detiene todo el recorrido", freno)
+        fondo = seg.Candado(contexto)
+        pedido = lambda u: SimpleNamespace(request=SimpleNamespace(method="POST", url=u, resource_type="fetch"), abort=lambda *_: None)
+        fondo._revisar(pedido("https://sentry.rafam.x/api/6/envelope/"))
+        fondo._revisar(pedido("https://analytics.rafam.x/api/send"))
+        revisar("sentry y analytics se cortan, pero no activan el freno", len(fondo.todos) == 2 and not fondo.intento_de_escritura)
+        fondo._revisar(pedido("https://api.rafam.x/api/cuentas/"))
+        revisar("un POST a la API de RAFAM sí lo activa", bool(fondo.intento_de_escritura))
         contexto.close()
         navegador.close()
     servidor.shutdown()

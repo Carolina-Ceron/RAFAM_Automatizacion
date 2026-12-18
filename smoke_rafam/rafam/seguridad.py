@@ -9,6 +9,9 @@ Hay 4 barreras independientes; si una falla, quedan las otras:
      (POST, PUT, PATCH, DELETE) se cortan en el navegador y NO llegan a RAFAM.
   4. Sin candado no hay clics: si el candado no está cerrado, clic_seguro() se niega.
 
+Además hay un FRENO: si una pantalla intenta mandarle a RAFAM un pedido que no es de lectura, ese pedido
+se corta (no llega) y se detiene todo el recorrido.
+
 Excepciones: no se escriben acá. Si se cortó un pedido de datos (GET) por una palabra prohibida,
 al final del recorrido se pregunta por consola. La respuesta vale solo para esa corrida.
 Los POST, PUT, PATCH y DELETE se cortan siempre: por esos nunca se pregunta.
@@ -42,6 +45,15 @@ METODOS_PERMITIDOS = {"GET", "HEAD", "OPTIONS"}
 # Rutas exactas de pedidos POST que solo leen datos. Vacío = no pasa ninguno.
 # No agregar nada acá sin confirmar con desarrollo que ese pedido no guarda nada.
 POST_PERMITIDOS: set[str] = set()
+
+
+# Servicios que no son RAFAM (monitoreo y estadísticas). Sus POST se cortan igual, pero no activan el freno.
+SERVICIOS_DE_FONDO = ("sentry.", "analytics.")
+
+
+class FrenoDeSeguridad(BaseException):
+    """Una pantalla intentó escribir en RAFAM. Es BaseException a propósito: los "except Exception"
+    que evitan que una pantalla rota corte el recorrido no tienen que poder taparlo."""
 
 
 class AccionProhibida(Exception):
@@ -130,6 +142,12 @@ _GUARDIAN_JS = """(() => {
 })()"""
 
 
+def _sin_numeros(ruta: str) -> str:
+    """/api/cuentas/123/ -> /api/cuentas/{id}/  (junta los repetidos y no guarda datos)."""
+    partes = [("{id}" if re.search(r"\d{2,}|^\d+$", p) and not re.fullmatch(r"v\d+", p) else p) for p in ruta.split("/")]
+    return "/".join(partes)
+
+
 class Candado:
     """Se cierra después del login y no se vuelve a abrir en toda la corrida."""
 
@@ -140,6 +158,9 @@ class Candado:
         self.cerrado = False
         self._nuevos: list[str] = []
         self.todos: dict[str, int] = {}
+        self.frena = True                           # solo lo apaga probar_seguridad.py, con su página falsa
+        self.intento_de_escritura = ""
+        self._leidos: dict[tuple, dict] = {}        # GET de datos que sí salieron, para que los revise desarrollo
 
     def cerrar(self):
         if self.cerrado:
@@ -174,12 +195,38 @@ class Candado:
         except Exception:
             motivo = "no se pudo revisar"          # ante la duda, se corta
         if motivo is None:
+            self._anotar_lectura(pedido)
             route.continue_()
             return
         texto = f"{pedido.method} {urlparse(pedido.url).netloc}{urlparse(pedido.url).path} ({motivo})"
+        servidor = urlparse(pedido.url).hostname or ""
+        if pedido.method not in METODOS_PERMITIDOS and not servidor.startswith(SERVICIOS_DE_FONDO):
+            self.intento_de_escritura = self.intento_de_escritura or texto
         self._nuevos.append(texto)
         self.todos[texto] = self.todos.get(texto, 0) + 1
         route.abort("blockedbyclient")
+
+    def _anotar_lectura(self, pedido):
+        """Guarda la ruta y los NOMBRES de los filtros. Los valores no, porque pueden ser datos reales."""
+        try:
+            if pedido.method != "GET" or pedido.resource_type not in ("xhr", "fetch"):
+                return
+            u = urlparse(pedido.url)
+            filtros = sorted({unquote_plus(f.split("=")[0]) for f in u.query.split("&") if f})
+            clave = (u.netloc, _sin_numeros(u.path), *filtros)
+            if clave not in self._leidos:
+                self._leidos[clave] = {"metodo": "GET", "servidor": u.netloc, "ruta": clave[1], "filtros": filtros,
+                                       "veces": 0, "primera_pantalla": _sin_numeros(urlparse(pedido.frame.url).path)}
+            self._leidos[clave]["veces"] += 1
+        except Exception:
+            pass            # es solo un registro: si falla, no cambia lo que se deja pasar
+
+    def lecturas(self) -> list[dict]:
+        return sorted(self._leidos.values(), key=lambda x: (x["servidor"], x["ruta"], x["filtros"]))
+
+    def revisar_freno(self):
+        if self.frena and self.intento_de_escritura:
+            raise FrenoDeSeguridad(self.intento_de_escritura)
 
     def tomar(self) -> list[str]:
         """Lo bloqueado desde la última vez que se preguntó."""
@@ -196,6 +243,7 @@ def clic_seguro(elemento, zona: str, candado: Candado | None, texto: str = "", *
     """El ÚNICO lugar del recorrido que hace clic. Ante cualquier duda, no lo hace."""
     if candado is None or not candado.cerrado:
         raise AccionProhibida("El candado no está cerrado: no se permite ningún clic")
+    candado.revisar_freno()
     if zona not in (ZONA_MENU, ZONA_CARDS):
         raise AccionProhibida(f"Zona no permitida: {zona}")
     datos = elemento.evaluate("""(el, [zona, panel]) => {
