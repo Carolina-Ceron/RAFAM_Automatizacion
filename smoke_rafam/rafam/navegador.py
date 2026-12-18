@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 
 from .config import Ambiente, Configuracion
+from .seguridad import Candado
 
 
 class MonitorErrores:
@@ -14,7 +15,8 @@ class MonitorErrores:
     queda con sus propios errores.
     """
 
-    def __init__(self, page):
+    def __init__(self, page, candado: Candado | None = None):
+        self.candado = candado
         self.errores, self.advertencias = [], []
         page.on("response", self._respuesta)
         page.on("pageerror", lambda exc: self.errores.append(f"Error de JavaScript: {str(exc)[:200]}"))
@@ -45,14 +47,15 @@ def abrir_pagina(conf: Configuracion, ambiente: Ambiente, headless=None):
     with sync_playwright() as p:
         navegador = p.chromium.launch(headless=conf.headless if headless is None else headless)
         opciones = dict(viewport={"width": 1600, "height": 900},
-                        ignore_https_errors=conf.ignorar_https, locale="es-AR")
+                        ignore_https_errors=conf.ignorar_https, locale="es-AR",
+                        accept_downloads=False, service_workers="block")
         if ambiente.archivo_sesion.exists():
             opciones["storage_state"] = str(ambiente.archivo_sesion)
         contexto = navegador.new_context(**opciones)
         contexto.set_default_timeout(conf.timeout_ms)
         page = contexto.new_page()
         try:
-            yield page, MonitorErrores(page)
+            yield page, MonitorErrores(page, Candado(contexto))
         finally:
             contexto.close()
             navegador.close()

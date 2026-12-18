@@ -38,6 +38,14 @@ def _ruta_destino(x: dict) -> str:
     return (x.get("destino") or {}).get("ruta") or ""
 
 
+def _estado_visto(x: dict) -> str:
+    """Estado de una card o link. Aclara si se ve habilitado pero al hacer clic no abre bien."""
+    destino = x.get("destino") or {}
+    if destino.get("estado") == "ERROR":
+        return f"{x.get('estado')}, pero no abre bien: {'; '.join(destino.get('errores', []))}"
+    return x.get("estado") or ""
+
+
 def _emparejar(base: list, otro: list, *claves) -> tuple[list, list, list]:
     """Une cada elemento de base con el suyo en otro. Prueba las claves en orden: primero
     el nombre y, con los que quedan sueltos, las siguientes (ej. a qué pantalla llevan).
@@ -171,7 +179,10 @@ class Comparacion:
             if b.get("descripcion") != o.get("descripcion"):
                 self._agregar("Card: descripción distinta", lugar, b.get("descripcion"), o.get("descripcion"), captura)
             if b.get("estado") != o.get("estado"):
-                self._agregar("Card: distinto estado", lugar, b.get("estado"), o.get("estado"), captura)
+                self._agregar("Card: distinto estado", lugar, _estado_visto(b), _estado_visto(o), captura)
+            elif b.get("estado") == "deshabilitada" and b.get("tiene_info") != o.get("tiene_info"):
+                ver = lambda c: "Con ícono (i)" if c.get("tiene_info") else "Sin ícono (i)"
+                self._agregar("Card deshabilitada: distinto ícono", lugar, ver(b), ver(o), captura)
             if b.get("destino") and o.get("destino"):
                 self._comparar_pantalla(f"{lugar} (pantalla destino)", b["destino"], o["destino"])
             # Si la card cambió de estado, sus links cambian con ella: ya quedó informado.
@@ -186,7 +197,7 @@ class Comparacion:
             if b["texto"] != o["texto"]:
                 self._agregar("Link de card: nombre distinto", lugar, b["texto"], o["texto"], captura)
             if comparar_estado and b.get("estado") != o.get("estado"):
-                self._agregar("Link de card: distinto estado", lugar, b.get("estado"), o.get("estado"), captura)
+                self._agregar("Link de card: distinto estado", lugar, _estado_visto(b), _estado_visto(o), captura)
             if b.get("destino") and o.get("destino"):
                 self._comparar_pantalla(f"{lugar} (pantalla destino)", b["destino"], o["destino"])
 

@@ -4,6 +4,7 @@ import re
 from playwright.sync_api import Locator, Page
 
 from .. import selectores as S
+from ..seguridad import ZONA_CARDS, clic_seguro, es_prohibido
 
 
 def _limpio(t: str | None) -> str:
@@ -11,8 +12,9 @@ def _limpio(t: str | None) -> str:
 
 
 class PaginaCards:
-    def __init__(self, page: Page):
+    def __init__(self, page: Page, candado=None):
         self.page = page
+        self.candado = candado      # sin candado solo se puede leer, no hacer clic
 
     def _cards(self) -> Locator:
         return self.page.locator(S.CARD)
@@ -111,12 +113,11 @@ class PaginaCards:
                     "habilitado": estado == "habilitada",
                     "estado": estado,
                     "tiene_info": op["tiene_info"],
+                    "no_se_abre": es_prohibido(op["texto"]) or es_prohibido(titulo),
                 })
 
-            # En RAFAM una card deshabilitada se ve atenuada Y tiene el ícono (i) junto al título.
+            # Gris = deshabilitada. Si le falta el ícono (i), lo informa el comparador.
             estado_card = self._estado(c["atenuada"], c["tiene_info"])
-            if c["atenuada"] and not c["tiene_info"]:
-                estado_card = "dudosa"
 
             resultado.append({
                 "posicion": i + 1,
@@ -128,6 +129,7 @@ class PaginaCards:
                 # "directa": la card entera es el link. "con_opciones": tiene links adentro.
                 "tipo": "con_opciones" if opciones else "directa",
                 "cantidad_opciones": len(opciones),
+                "no_se_abre": es_prohibido(titulo),     # por seguridad: se anota, pero no se entra
                 "opciones": opciones,
             })
         return resultado
@@ -135,13 +137,9 @@ class PaginaCards:
     def abrir_opcion_card(self, posicion_card: int, indice_opcion: int):
         """Hace clic en el botón/opción 'indice_opcion' dentro de la card 'posicion_card' (1-based)."""
         card = self._cards().nth(posicion_card - 1)
-        card.locator(S.CARD_OPCIONES).nth(indice_opcion).click()
-        
+        clic_seguro(card.locator(S.CARD_OPCIONES).nth(indice_opcion), ZONA_CARDS, self.candado)
+
     def abrir_card(self, posicion_card: int):
-        """Hace clic en la card 'posicion_card' (1-based) cuando no tiene opciones internas."""
+        """Hace clic en el título de la card 'posicion_card' (1-based) cuando no tiene opciones internas."""
         card = self._cards().nth(posicion_card - 1)
-        tit = card.locator(S.CARD_TITULO)
-        if tit.count():
-            tit.first.click()
-        else:
-            card.click()
+        clic_seguro(card.locator(S.CARD_TITULO).first, ZONA_CARDS, self.candado)

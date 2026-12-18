@@ -14,7 +14,7 @@ from .config import Ambiente, Configuracion
 from .paginas.layout import Layout, ruta_relativa
 from .paginas.login import PaginaLogin
 from .paginas.pagina_cards import PaginaCards
-from . import selectores as S
+from .seguridad import AccionProhibida, es_prohibido, ruta_prohibida
 
 class SesionNoIniciada(Exception):
     pass
@@ -50,25 +50,40 @@ class Recorredor:
     def __init__(self, page, monitor, conf: Configuracion, ambiente: Ambiente,
                  carpeta_capturas: Path, carpeta_reporte: Path):
         self.page, self.monitor, self.conf, self.ambiente = page, monitor, conf, ambiente
-        self.layout = Layout(page, conf.timeout_ms)
-        self.cards = PaginaCards(page)
+        self.candado = monitor.candado
+        self.layout = Layout(page, conf.timeout_ms, self.candado)
+        self.cards = PaginaCards(page, self.candado)
         self.carpeta_capturas = carpeta_capturas
         self.carpeta_reporte = carpeta_reporte
         self.contador = 0
 
     # ---------- helpers ----------
     def _ir(self, url: str):
+        if ruta_prohibida(url):
+            raise AccionProhibida(f"Ruta prohibida: {url}")
         self.monitor.tomar()  # descarta errores de la pantalla anterior
         self.page.goto(url)
         self.layout.esperar_carga()
 
+    def _esperar_titulo(self, maximo_ms: int = 6000, pausa_ms: int = 300) -> str:
+        """Algunas pantallas muestran el título un rato después de cargar."""
+        for _ in range(maximo_ms // pausa_ms):
+            titulo = self.layout.titulo()
+            if titulo:
+                return titulo
+            self.page.wait_for_timeout(pausa_ms)
+        return self.layout.titulo()
+
     def _foto_pantalla(self, nombre: str) -> dict:
         """Lo que se compara de cada pantalla."""
+        titulo = self._esperar_titulo()
         errores, advertencias = self.monitor.tomar()
         errores += [f"Texto de error en pantalla: '{t}'" for t in self.layout.textos_de_error_visibles()]
-        titulo = self.layout.titulo()
         if not titulo:
             errores.append("La pantalla no muestra título")
+        bloqueados = self.candado.tomar() if self.candado else []
+        if bloqueados and errores:
+            errores.append("Puede ser por el candado de seguridad, no por RAFAM: se cortaron pedidos")
         foto = {
             "ruta": ruta_relativa(self.page.url, self.ambiente.url),
             "titulo": titulo,
@@ -76,6 +91,7 @@ class Recorredor:
             "estado": "ERROR" if errores else "OK",
             "errores": errores,
             "advertencias": advertencias,
+            "pedidos_bloqueados": bloqueados,
             "captura": None,
         }
         if self.conf.capturas:
@@ -134,6 +150,9 @@ class Recorredor:
     def recorrer(self) -> dict:
         self.carpeta_capturas.mkdir(parents=True, exist_ok=True)
         self.iniciar()
+        self.candado.cerrar()               # desde acá solo se puede leer
+        self._ir(self.ambiente.url)         # recarga, para que toda la página quede bajo el candado
+        self._log("Candado cerrado: solo lectura")
         self.layout.expandir_menu()
         menu_aside, links = self._obtener_menu_aside()
         foto = {
@@ -150,6 +169,10 @@ class Recorredor:
             etiqueta = link.get("ruta_menu") or link["texto"]
             self._log(f"({n}/{len(links)}) {etiqueta}")
             foto["opciones"].append(self._recorrer_opcion(link))
+        foto["pedidos_bloqueados"] = self.candado.todos
+        self._log(f"Pedidos cortados por el candado: {sum(self.candado.todos.values())}")
+        for pedido, veces in self.candado.todos.items():
+            self._log(f"   {veces} x {pedido}")
         return foto
 
     def _recorrer_opcion(self, link: dict) -> dict:
@@ -167,6 +190,10 @@ class Recorredor:
         }
         if opcion["deshabilitado"] or not href:
             return opcion
+        if es_prohibido(link["texto"]) or ruta_prohibida(href):
+            opcion["no_se_abre"] = True
+            self._log("   No se abre por seguridad")
+            return opcion
 
         url = urljoin(self.ambiente.url, href)
         try:
@@ -181,7 +208,10 @@ class Recorredor:
                 opciones_recorridas = []
                 for op_card in card["opciones"]:
                     item = dict(op_card)
-                    if op_card["estado"] != "deshabilitada" and card["estado"] != "deshabilitada":
+                    if op_card["no_se_abre"]:
+                        self._log(f"   No se abre por seguridad: {card['titulo']} > {op_card['texto']}")
+                        item["destino"] = None
+                    elif op_card["estado"] != "deshabilitada" and card["estado"] != "deshabilitada":
                         item["destino"] = self._abrir_opcion_card(
                             url_pantalla=url_pantalla,
                             posicion_card=card["posicion"],
@@ -196,7 +226,9 @@ class Recorredor:
                 card["destino"] = None
 
                 # --- CAMBIO 2: probar clic en cards habilitadas sin subopciones ---
-                if card["estado"] != "deshabilitada" and not opciones_recorridas:
+                if card["no_se_abre"] and not opciones_recorridas:
+                    self._log(f"   No se abre por seguridad: {card['titulo']}")
+                elif card["estado"] != "deshabilitada" and not opciones_recorridas:
                     card["destino"] = self._probar_card_sin_subopciones(
                         url_pantalla=url_pantalla,
                         posicion_card=card["posicion"],
@@ -210,6 +242,13 @@ class Recorredor:
             self._log(f"   !! {opcion['error_recorrido']}")
         return opcion
 
+    def _salir_si_es_de_accion(self, url_pantalla: str):
+        """Si un nombre inocente llevó a una pantalla de alta o edición, se va sin tocar nada."""
+        if ruta_prohibida(self.page.url):
+            ruta = ruta_relativa(self.page.url, self.ambiente.url)
+            self._ir(url_pantalla)
+            raise AccionProhibida(f"Llevaba a una pantalla de acción ({ruta}); se salió sin tocar nada")
+
     def _abrir_opcion_card(self, url_pantalla: str, posicion_card: int, indice_opcion: int, nombre_base: str) -> dict:
         try:
             if self.page.url != url_pantalla:
@@ -217,6 +256,7 @@ class Recorredor:
             self.monitor.tomar()
             self.cards.abrir_opcion_card(posicion_card, indice_opcion)
             self.layout.esperar_carga()
+            self._salir_si_es_de_accion(url_pantalla)
             foto = self._foto_pantalla(nombre_base)
             if self.page.url == url_pantalla:
                 foto["estado"] = "ERROR"
@@ -226,7 +266,7 @@ class Recorredor:
         except Exception as e:
             return {
                 "estado": "ERROR",
-                "errores": [f"No se pudo abrir la opción de card: {type(e).__name__}"],
+                "errores": [f"No se pudo abrir la opción de card: {type(e).__name__}: {str(e).splitlines()[0][:150]}"],
                 "ruta": "",
                 "titulo": "",
                 "breadcrumb": [],
@@ -242,6 +282,7 @@ class Recorredor:
             self.monitor.tomar()
             self.cards.abrir_card(posicion_card)
             self.layout.esperar_carga()
+            self._salir_si_es_de_accion(url_pantalla)
             foto = self._foto_pantalla(nombre_base)
             if self.page.url == url_pantalla:
                 foto["estado"] = "ERROR"
@@ -251,7 +292,7 @@ class Recorredor:
         except Exception as e:
             return {
                 "estado": "ERROR",
-                "errores": [f"No se pudo abrir la card '{titulo_card}': {type(e).__name__}"],
+                "errores": [f"No se pudo abrir la card '{titulo_card}': {type(e).__name__}: {str(e).splitlines()[0][:150]}"],
                 "ruta": "",
                 "titulo": "",
                 "breadcrumb": [],

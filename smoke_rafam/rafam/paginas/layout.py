@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import Page, TimeoutError as PWTimeout
 
 from .. import selectores as S
+from ..seguridad import ZONA_MENU, clic_seguro
 
 
 def ruta_relativa(url: str, url_base: str) -> str:
@@ -29,8 +30,9 @@ def _texto_limpio(t: str) -> str:
 
 
 class Layout:
-    def __init__(self, page: Page, timeout_ms: int = 20000):
+    def __init__(self, page: Page, timeout_ms: int = 20000, candado=None):
         self.page = page
+        self.candado = candado      # sin candado solo se puede leer, no hacer clic
         self.timeout_ms = timeout_ms
 
     # ---------- esperas ----------
@@ -222,7 +224,7 @@ class Layout:
 
                 try:
                     item.scroll_into_view_if_needed(timeout=2000)
-                    item.click(timeout=3000)
+                    clic_seguro(item, ZONA_MENU, self.candado, etiqueta, timeout=3000)
                     ya_cliqueados.add(etiqueta)
                     self.page.wait_for_timeout(200)
                     hizo_clic = True
@@ -284,8 +286,6 @@ class Layout:
                 continue
             deshabilitado = bool(l["deshabilitado"])
             if not deshabilitado and (not href or href in ("#", "javascript:void(0)")):
-                continue
-            if any(p in texto.lower() for p in S.TEXTOS_PROHIBIDOS):
                 continue
             clave = (href, (grupo or "").lower(), texto.lower())
             if clave in vistos:

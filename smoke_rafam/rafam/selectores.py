@@ -11,10 +11,11 @@ y ver si trae lo que esperás.
 """
 
 # ---------- Menú lateral (aside) ----------
-ASIDE = "ul.MuiList-root"
+# Solo el menú de la izquierda. El panel "Herramientas de testeo" queda afuera.
+ASIDE = ".MuiDrawer-root ul.MuiList-root"
 # Grupos del menú que están cerrados (Presupuesto, Contabilidad, etc.).
 # Muchas apps marcan el estado con aria-expanded; si RAFAM no lo usa, ajustar.
-ASIDE_GRUPO_CERRADO = 'ul .MuiSvgIcon-root'
+ASIDE_GRUPO_CERRADO = f'{ASIDE} [role="button"] [data-testid="KeyboardArrowDownIcon"]'
 # Opciones del menú que llevan a una pantalla
 # ASIDE_LINKS = "ul a[href]"
 ASIDE_LINKS = (
@@ -51,10 +52,7 @@ LOGIN_BOTON = 'button[type="submit"]'
 # LOGIN_CLAVE = 'input[type="password"]'
 # LOGIN_BOTON = 'button[type="submit"]'
 
-# ---------- Seguridad ----------
-# El recorrido SOLO hace clic en links del aside y en cards. Igual, por las dudas,
-# nunca entra a opciones cuyo texto contenga alguna de estas palabras.
-TEXTOS_PROHIBIDOS = ["cerrar sesión", "salir", "eliminar", "borrar", "anular", "logout", "agregar", "nuevo", "crear", "editar", "modificar", "actualizar", "guardar", "guardar cambios",]
+# Las palabras prohibidas y todo el blindaje están en rafam/seguridad.py
 
 # Textos que, si aparecen en pantalla, indican que la pantalla no cargó bien.
 TEXTOS_DE_ERROR = ["página no encontrada", "not found", "error inesperado",
