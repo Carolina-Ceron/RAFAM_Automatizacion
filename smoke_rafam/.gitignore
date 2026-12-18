@@ -1,6 +1,7 @@
 .env
 sesiones/
 resultados/
+capturas/
 __pycache__/
 .venv/
 ejemplo_maqueta/

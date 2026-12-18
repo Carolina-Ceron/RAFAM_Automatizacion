@@ -25,6 +25,13 @@ def _limpio(v: str | None) -> str:
     return re.sub(r"\s+", " ", v or "").strip()
 
 
+def _texto_cartel(pantalla: dict) -> str:
+    if not pantalla.get("cartel"):
+        return "Sin cartel de error"
+    aviso = " (puede ser por un pedido que cortó el candado, no por RAFAM)" if pantalla.get("cartel_por_candado") else ""
+    return f"Cartel: {pantalla['cartel']}{aviso}"
+
+
 def _etiqueta_menu(op: dict) -> str:
     g, t = _limpio(op.get("grupo")), _limpio(op.get("texto"))
     return f"{g} > {t}" if g else t
@@ -166,6 +173,9 @@ class Comparacion:
         if po.get("estado") == "ERROR":
             self._agregar("Pantalla con error", donde, "Carga sin errores", "; ".join(po.get("errores", [])), cap)
             return
+        # Un cartel de error es el resultado de esa pantalla: si test muestra el mismo, no es una diferencia.
+        if (pb.get("cartel") or "") != (po.get("cartel") or ""):
+            self._agregar("Distinto: Cartel de error", donde, _texto_cartel(pb), _texto_cartel(po), cap)
         for campo, nombre in CAMPOS_PANTALLA:
             if pb.get(campo) != po.get(campo):
                 self._agregar(f"Distinto: {nombre}", donde, pb.get(campo), po.get(campo), cap)
@@ -215,6 +225,20 @@ class Comparacion:
             por_orden = sorted(pares, key=lambda p: lugar[id(p[1])])
             self._agregar(f"Distinto orden ({que}s)", donde, ", ".join(b[nombre] for b, _ in pares),
                           ", ".join(o[nombre] for _, o in por_orden), captura)
+
+
+def carteles(foto: dict) -> list:
+    """Pantallas que muestran un cartel de error. No impiden usar la foto como referencia."""
+    encontrados = []
+    for op in foto.get("opciones", []):
+        donde = _etiqueta_menu(op)
+        vistas = [(donde, op.get("pantalla"))]
+        for c in op.get("cards", []):
+            lugar = f"{donde} > card '{c['titulo']}'"
+            vistas.append((lugar, c.get("destino")))
+            vistas += [(f"{lugar} > '{x['texto']}'", x.get("destino")) for x in c.get("opciones", [])]
+        encontrados += [{"donde": d, "error": _texto_cartel(p)} for d, p in vistas if p and p.get("cartel")]
+    return encontrados
 
 
 def errores_propios(foto: dict) -> list:

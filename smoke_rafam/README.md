@@ -43,7 +43,8 @@ playwright install chromium
 
 ```bash
 python run.py base                         # recorre test y guarda resultados/base/test.json
-python run.py comparar                     # recorre los otros 6 y compara
+python run.py comparar                     # recorre los otros y compara (menos los reales)
+python run.py comparar --ambientes real    # un ambiente real: hay que nombrarlo y confirmar
 python run.py comparar --ambientes ambiente3 ambiente5   # solo algunos
 python run.py todo                         # las dos cosas seguidas
 python run.py comparar --headless          # sin mostrar el navegador (más rápido)
@@ -58,6 +59,18 @@ Resultados en `resultados/<fecha_hora>/`:
 > capturas). Todo se compara contra ella: si test tiene algo mal, los demás van a "fallar"
 > o "pasar" por el motivo equivocado. Si test tiene pantallas con error, el comando `base`
 > lo avisa y el reporte también.
+
+### Si se corta un pedido de datos (GET)
+
+El candado corta también los GET que tienen una palabra prohibida en la dirección (ej. `?permite_agregar=true`).
+Al final de cada ambiente se pregunta por consola si se permite; con `s` se vuelven a abrir solo esas pantallas.
+La respuesta vale para esa corrida y después se olvida. En un ambiente real se pregunta siempre de nuevo.
+Por los POST, PUT, PATCH y DELETE **nunca se pregunta: están prohibidos**.
+
+### Carteles de error
+
+Si una pantalla muestra un cartel de error, se toma como su resultado y la corrida sigue. Si los dos ambientes
+muestran el mismo cartel no es una diferencia: sale en "Atención". Un 404 sí impide usar la foto como referencia.
 
 ## 4. Qué compara
 

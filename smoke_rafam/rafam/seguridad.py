@@ -9,12 +9,16 @@ Hay 4 barreras independientes; si una falla, quedan las otras:
      (POST, PUT, PATCH, DELETE) se cortan en el navegador y NO llegan a RAFAM.
   4. Sin candado no hay clics: si el candado no está cerrado, clic_seguro() se niega.
 
+Excepciones: no se escriben acá. Si se cortó un pedido de datos (GET) por una palabra prohibida,
+al final del recorrido se pregunta por consola. La respuesta vale solo para esa corrida.
+Los POST, PUT, PATCH y DELETE se cortan siempre: por esos nunca se pregunta.
+
 REGLA: en el proyecto nadie hace clic directamente; se usa clic_seguro().
 Se comprueba con:  python probar_seguridad.py   (no usa ningún ambiente de RAFAM)
 """
 import re
 import unicodedata
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote_plus, urlparse
 
 # Palabras que nunca se tocan (sin tildes, palabra completa).
 PALABRAS_PROHIBIDAS = {
@@ -50,15 +54,62 @@ def _palabras(texto: str) -> list[str]:
     return re.findall(r"[a-z]+", texto)
 
 
+def que_prohibe(texto: str) -> str:
+    """La palabra o frase prohibida que encontró, o "" si no hay ninguna."""
+    palabras = _palabras(texto)
+    return (next((p for p in palabras if p in PALABRAS_PROHIBIDAS), "")
+            or next((f for f in FRASES_PROHIBIDAS if f in " ".join(palabras)), ""))
+
+
 def es_prohibido(texto: str) -> bool:
     """Sirve para textos ('Agregar COMR') y para rutas ('/egresos/comr/agregar')."""
-    palabras = _palabras(texto)
-    return any(p in PALABRAS_PROHIBIDAS for p in palabras) or any(f in " ".join(palabras) for f in FRASES_PROHIBIDAS)
+    return bool(que_prohibe(texto))
+
+
+def _texto_de_url(url: str) -> str:
+    """Lo que se revisa de una dirección: la ruta, lo que va después del ? y lo que va después del #."""
+    u = urlparse(url or "")
+    return unquote_plus(" ".join((u.path, u.query, u.fragment)))
 
 
 def ruta_prohibida(url: str) -> bool:
+    return es_prohibido(_texto_de_url(url))
+
+
+def clave_de_excepcion(url: str) -> tuple:
+    """Qué se está permitiendo exactamente: esa ruta y esos filtros con palabra prohibida.
+    Otra ruta, u otro filtro prohibido en la misma ruta, es otra clave (se corta y se pregunta)."""
     u = urlparse(url or "")
-    return es_prohibido(unquote(u.path + " " + u.fragment))
+    filtros = [f for f in u.query.split("&") if es_prohibido(unquote_plus(f))]
+    if not filtros and not es_prohibido(unquote_plus(u.path)):
+        filtros = [u.query]             # la frase prohibida se arma entre varias partes: vale la dirección entera
+    return (u.path, *sorted(set(filtros)))
+
+
+class Permisos:
+    """Lo que se respondió por consola. Vive solo mientras dura la corrida: no se guarda en ningún archivo."""
+
+    def __init__(self, leer=input):
+        self._leer = leer
+        self.respuestas: dict[tuple, bool] = {}
+
+    def permitido(self, url: str) -> bool:
+        return self.respuestas.get(clave_de_excepcion(url), False)
+
+    def preguntar(self, url: str, pantallas: list[str]) -> bool:
+        """Solo "s" o "si" permite. Cualquier otra cosa (o Enter) lo deja cortado."""
+        clave = clave_de_excepcion(url)
+        if clave not in self.respuestas:
+            print("\nSe cortó este pedido de datos (GET):")
+            print(f"  {url}")
+            print(f"  Palabra prohibida: '{que_prohibe(_texto_de_url(url))}'")
+            print("  Pantallas: " + (", ".join(pantallas) if pantallas else "(ninguna en particular)"))
+            try:
+                r = self._leer("¿Lo permitimos en esta corrida? (s/n, Enter = n): ")
+            except EOFError:
+                r = ""
+            self.respuestas[clave] = r.strip().lower() in ("s", "si", "sí")
+        return self.respuestas[clave]
 
 
 # Se ejecuta adentro de cada página: anula cualquier clic fuera de las zonas permitidas.
@@ -82,8 +133,10 @@ _GUARDIAN_JS = """(() => {
 class Candado:
     """Se cierra después del login y no se vuelve a abrir en toda la corrida."""
 
-    def __init__(self, contexto):
+    def __init__(self, contexto, permisos: Permisos | None = None):
         self._contexto = contexto
+        self.permisos = permisos or Permisos()
+        self._consultas: dict[tuple, str] = {}      # GET cortados por los que se puede preguntar
         self.cerrado = False
         self._nuevos: list[str] = []
         self.todos: dict[str, int] = {}
@@ -105,7 +158,13 @@ class Candado:
         if pedido.method not in METODOS_PERMITIDOS and not (pedido.method == "POST" and ruta in POST_PERMITIDOS):
             return "no es de lectura"
         if pedido.resource_type in ("document", "xhr", "fetch") and ruta_prohibida(pedido.url):
-            return "ruta prohibida"
+            # Solo se puede exceptuar un GET de datos. Una pantalla (document) prohibida no se abre nunca.
+            if pedido.method == "GET" and pedido.resource_type != "document":
+                if self.permisos.permitido(pedido.url):
+                    return None
+                self._consultas.setdefault(clave_de_excepcion(pedido.url), pedido.url)
+            # Se anota solo la palabra, no los datos que van después del ?
+            return f"ruta prohibida: '{que_prohibe(_texto_de_url(pedido.url))}'"
         return None
 
     def _revisar(self, route):
@@ -126,6 +185,11 @@ class Candado:
         """Lo bloqueado desde la última vez que se preguntó."""
         nuevos, self._nuevos = self._nuevos, []
         return list(dict.fromkeys(nuevos))
+
+    def tomar_consultas(self) -> list[str]:
+        """Direcciones de los GET cortados desde la última vez, para preguntar por ellas."""
+        urls, self._consultas = list(self._consultas.values()), {}
+        return urls
 
 
 def clic_seguro(elemento, zona: str, candado: Candado | None, texto: str = "", **opciones):

@@ -6,6 +6,7 @@ Punto de entrada. Comandos:
                                               (si tuvo errores, la guarda aparte y conserva la anterior)
   python run.py base --aceptar-errores     -> usa igual esa foto con errores, sin volver a recorrer
   python run.py comparar                   -> recorre los demás ambientes y los compara contra la foto de test
+                                              (los reales no: hay que nombrarlos con --ambientes y confirmar)
   python run.py comparar --ambientes ambiente2 ambiente5   -> solo esos
   python run.py foto                       -> rehace la "foto" con lo último de cada ambiente, sin recorrer nada
   python run.py todo                       -> base + comparar, en una sola corrida
@@ -15,11 +16,12 @@ import json
 from datetime import datetime
 
 from rafam.cobertura import generar_foto
-from rafam.comparador import Comparacion, errores_propios
+from rafam.comparador import Comparacion, carteles, errores_propios
 from rafam.config import CARPETA_RESULTADOS, CARPETA_SESIONES, cargar_configuracion
 from rafam.navegador import abrir_pagina
 from rafam.recorredor import Recorredor
 from rafam.reporte import generar_reporte
+from rafam.seguridad import Permisos
 
 
 def guardar_json(ruta, datos):
@@ -31,12 +33,43 @@ def archivo_base(conf):
     return CARPETA_RESULTADOS / "base" / f"{conf.ambiente_base}.json"
 
 
+# Lo que se responde por consola vale para toda esta corrida (test y los demás) y se olvida al terminar.
+PERMISOS = Permisos()
+
+
 def recorrer_ambiente(conf, ambiente, carpeta):
-    with abrir_pagina(conf, ambiente) as (page, monitor):
+    # En un ambiente real no valen las respuestas dadas para los de prueba: se pregunta de nuevo.
+    permisos = Permisos() if ambiente.real else PERMISOS
+    with abrir_pagina(conf, ambiente, permisos=permisos) as (page, monitor):
         rec = Recorredor(page, monitor, conf, ambiente,
                          carpeta_capturas=carpeta / ambiente.nombre / "capturas",
                          carpeta_reporte=carpeta)
         return rec.recorrer()
+
+
+# ------------------------- ambientes reales -------------------------
+def elegir_ambientes(conf, args):
+    """Decide qué se recorre ANTES de abrir el navegador. Un ambiente real solo se recorre
+    si se lo nombró y además se escribe su nombre para confirmar."""
+    a_recorrer = [] if args.comando == "comparar" else [conf.ambiente(conf.ambiente_base)]
+    if args.comando in ("comparar", "todo"):
+        if args.ambientes:
+            elegidos = [conf.ambiente(n) for n in dict.fromkeys(args.ambientes)]
+        else:
+            elegidos = conf.ambientes_a_comparar()
+            salteados = [n for n, a in conf.ambientes.items() if a.real and n != conf.ambiente_base]
+            if salteados:
+                print(f"No se recorren por ser ambientes reales: {', '.join(salteados)}. "
+                      "Para incluirlos hay que nombrarlos con --ambientes.")
+        if not elegidos:
+            raise SystemExit("No hay ningún ambiente para comparar.")
+        args.ambientes = [a.nombre for a in elegidos]
+        a_recorrer += elegidos
+    for amb in a_recorrer:
+        if amb.real:
+            print(f"\nATENCIÓN: '{amb.nombre}' es un ambiente REAL: {amb.url}")
+            if input(f"Para recorrerlo escribí su nombre ({amb.nombre}) y apretá Enter: ").strip() != amb.nombre:
+                raise SystemExit("No se confirmó. No se recorrió ningún ambiente.")
 
 
 # ------------------------- comandos -------------------------
@@ -96,6 +129,11 @@ def cmd_base(conf, args) -> bool:
         print("  Si fue un corte momentáneo:  python run.py base")
         print("  Si esos errores son reales:  python run.py base --aceptar-errores")
         return False
+    con_cartel = carteles(foto)
+    if con_cartel:
+        print(f"{len(con_cartel)} pantallas muestran un cartel de error. Se toma como resultado esperado:")
+        for p in con_cartel:
+            print(f"  - {p['donde']}: {p['error']}")
     print("Revisá a mano el JSON y algunas capturas: TODO se va a comparar contra esto.")
     return True
 
@@ -124,7 +162,7 @@ def cmd_comparar(conf, args):
             print(f"  -> NO SE PUDO RECORRER: {e}")
     guardar_json(carpeta / "diferencias.json", resultados)
     reporte = carpeta / "reporte.html"
-    generar_reporte(reporte, conf.ambiente_base, resultados, errores_propios(base))
+    generar_reporte(reporte, conf.ambiente_base, resultados, errores_propios(base) + carteles(base))
     caidos = {n: r["error"] for n, r in resultados.items() if r["error"]}
     generar_foto(carpeta / "foto_ambientes.html", base, fotos, caidos)
     print(f"\nFoto de ambientes: {carpeta / 'foto_ambientes.html'}")
@@ -168,6 +206,8 @@ def main():
     conf = cargar_configuracion()
     if args.headless:
         conf.headless = True
+    if args.comando in ("comparar", "todo") or (args.comando == "base" and not args.aceptar_errores):
+        elegir_ambientes(conf, args)
     {"sesion": cmd_sesion, "base": cmd_base, "comparar": cmd_comparar, "foto": cmd_foto, "todo": cmd_todo}[args.comando](conf, args)
 
 

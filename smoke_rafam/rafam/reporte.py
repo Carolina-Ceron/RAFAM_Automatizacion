@@ -38,8 +38,8 @@ def generar_reporte(archivo: Path, nombre_base: str, resultados: dict, problemas
     h.append("</table>")
 
     if problemas_base:
-        h.append(f"<h2>Atención: {escape(nombre_base)} tiene pantallas con error</h2>"
-                 "<p>Estas pantallas fallan en la propia referencia; revisarlas antes de confiar en la comparación.</p><table>")
+        h.append(f"<h2>Atención: {escape(nombre_base)} tiene pantallas con error o con un cartel de error</h2>"
+                 "<p>Pasa en la propia referencia. Si el otro ambiente muestra el mismo cartel, no se cuenta como diferencia.</p><table>")
         h.append(_fila("Dónde", "Error", th=True))
         for p in problemas_base:
             h.append(_fila(escape(p["donde"]), escape(p["error"])))

@@ -12,7 +12,7 @@ Cada funcionalidad de test queda, en cada ambiente, en uno de estos estados:
 from html import escape
 from pathlib import Path
 
-from .comparador import Comparacion, _emparejar, _etiqueta_menu, _limpio, _ruta_destino
+from .comparador import Comparacion, _emparejar, _etiqueta_menu, _limpio, _ruta_destino, _texto_cartel
 
 ESTADOS = {
     "disponible": ("✓", "Disponible"),
@@ -36,6 +36,8 @@ def _estado(x: dict, pantalla: dict | None) -> tuple[str, str]:
         return "revisar", x["error_recorrido"]
     if pantalla and pantalla.get("estado") == "ERROR":
         return "revisar", "; ".join(pantalla.get("errores", []))
+    if pantalla and pantalla.get("cartel"):
+        return "revisar", _texto_cartel(pantalla)
     return "disponible", ""
 
 

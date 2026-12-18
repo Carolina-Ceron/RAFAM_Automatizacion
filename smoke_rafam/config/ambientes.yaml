@@ -5,6 +5,11 @@
 #  - Los usuarios/claves NO van acá: van en el archivo .env
 #    (ver .env.example). Si no hay usuario en .env, se usa la
 #    sesión guardada con:  python run.py sesion --ambiente <nombre>
+#  - "real: true" marca un ambiente REAL (producción):
+#      * no se recorre solo: hay que nombrarlo con --ambientes y confirmar
+#      * siempre se controla su certificado, aunque ignorar_https sea true
+#    Si no dice "real", se toma como REAL todo lo que no tenga .test. o .dev. en la
+#    dirección. Si es un ambiente de prueba con otro nombre, poner "real: false".
 # ============================================================
 
 ambiente_base: test
@@ -13,7 +18,7 @@ opciones:
   headless: false        # false = se ve el navegador mientras recorre (útil al principio)
   timeout_ms: 20000      # cuánto espera como máximo que cargue cada pantalla
   capturas: true         # guarda una captura de cada pantalla visitada
-  ignorar_https: true    # para ambientes internos con certificados propios
+  ignorar_https: true    # solo para ambientes de prueba; en los reales no se aplica
 
 ambientes:
   # test:

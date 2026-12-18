@@ -57,3 +57,10 @@ LOGIN_BOTON = 'button[type="submit"]'
 # Textos que, si aparecen en pantalla, indican que la pantalla no cargó bien.
 TEXTOS_DE_ERROR = ["página no encontrada", "not found", "error inesperado",
                    "acceso denegado", "no tiene permisos", "internal server error"]
+# Estos significan que la pantalla no existe (404): cortan aunque aparezcan dentro de un cartel.
+TEXTOS_DE_NO_EXISTE = ["página no encontrada", "not found", "404"]
+
+# ---------- Cartel de error de RAFAM (la ventanita con "Aceptar") ----------
+CARTEL = '[role="dialog"], .MuiDialog-root, .MuiModal-root'
+# Una ventana abierta es un cartel de error si su texto tiene alguna de estas palabras.
+TEXTOS_DE_CARTEL = ["error", "se ha producido un problema"]

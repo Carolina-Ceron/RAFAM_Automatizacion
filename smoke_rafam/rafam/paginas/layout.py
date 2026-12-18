@@ -309,6 +309,21 @@ class Layout:
         cuerpo = self.page.locator("body").inner_text().lower()
         return [t for t in S.TEXTOS_DE_ERROR if t in cuerpo]
     
+    def cartel_de_error(self) -> str:
+        """Texto del cartel de error que está abierto (sin sus botones), o "" si no hay ninguno."""
+        texto = self.page.evaluate("""([selector, palabras]) => {
+            const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+            for (const ventana of document.querySelectorAll(selector)) {
+                if (!visible(ventana)) continue;
+                const botones = new Set([...ventana.querySelectorAll('button')].map(b => b.innerText.trim()));
+                const renglones = ventana.innerText.split('\\n').map(r => r.trim()).filter(r => r && !botones.has(r));
+                const texto = renglones.join(' - ');
+                if (palabras.some(p => texto.toLowerCase().includes(p))) return texto;
+            }
+            return '';
+        }""", [S.CARTEL, S.TEXTOS_DE_CARTEL])
+        return _texto_limpio(texto)
+
     def _primer_texto_visible(self, selector: str) -> str:
         loc = self.page.locator(selector)
         total = loc.count()

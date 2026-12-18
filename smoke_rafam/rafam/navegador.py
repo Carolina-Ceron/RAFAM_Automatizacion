@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 
 from .config import Ambiente, Configuracion
-from .seguridad import Candado
+from .seguridad import Candado, Permisos
 
 
 class MonitorErrores:
@@ -39,7 +39,7 @@ class MonitorErrores:
 
 
 @contextmanager
-def abrir_pagina(conf: Configuracion, ambiente: Ambiente, headless=None):
+def abrir_pagina(conf: Configuracion, ambiente: Ambiente, headless=None, permisos: Permisos | None = None):
     """Uso:
         with abrir_pagina(conf, ambiente) as (page, monitor):
             page.goto(...)
@@ -47,7 +47,7 @@ def abrir_pagina(conf: Configuracion, ambiente: Ambiente, headless=None):
     with sync_playwright() as p:
         navegador = p.chromium.launch(headless=conf.headless if headless is None else headless)
         opciones = dict(viewport={"width": 1600, "height": 900},
-                        ignore_https_errors=conf.ignorar_https, locale="es-AR",
+                        ignore_https_errors=conf.ignorar_https_en(ambiente), locale="es-AR",
                         accept_downloads=False, service_workers="block")
         if ambiente.archivo_sesion.exists():
             opciones["storage_state"] = str(ambiente.archivo_sesion)
@@ -55,7 +55,7 @@ def abrir_pagina(conf: Configuracion, ambiente: Ambiente, headless=None):
         contexto.set_default_timeout(conf.timeout_ms)
         page = contexto.new_page()
         try:
-            yield page, MonitorErrores(page, Candado(contexto))
+            yield page, MonitorErrores(page, Candado(contexto, permisos))
         finally:
             contexto.close()
             navegador.close()
