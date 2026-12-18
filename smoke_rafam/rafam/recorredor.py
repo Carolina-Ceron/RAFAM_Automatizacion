@@ -65,10 +65,13 @@ class Recorredor:
         self.page.goto(url)
         self.layout.esperar_carga()
 
-    def _esperar_titulo(self, maximo_ms: int = 6000, pausa_ms: int = 300) -> str:
-        """Algunas pantallas muestran el título un rato después de cargar."""
-        for _ in range(maximo_ms // pausa_ms):
-            titulo = self.layout.titulo()
+    def _esperar_titulo(self, maximo_ms: int = 6000, pausa_ms: int = 300, espera_parrafo_ms: int = 2400) -> str:
+        """Algunas pantallas muestran el título un rato después de cargar. Un título de verdad
+        (h1 a h4) siempre gana: un párrafo se acepta solo si en 2,4 segundos no apareció ninguno."""
+        for pasado in range(0, maximo_ms, pausa_ms):
+            titulo = self.layout.titulo_encabezado()
+            if not titulo and pasado >= espera_parrafo_ms:
+                titulo = self.layout.titulo()
             if titulo:
                 return titulo
             self.page.wait_for_timeout(pausa_ms)
@@ -82,7 +85,9 @@ class Recorredor:
         if not titulo:
             errores.append("La pantalla no muestra título")
         bloqueados = self.candado.tomar() if self.candado else []
-        if bloqueados and errores:
+        # Las estadísticas y el monitoreo se cortan siempre y no afectan lo que se ve.
+        importan = [p for p in bloqueados if " analytics." not in p and " sentry." not in p]
+        if importan and errores:
             errores.append("Puede ser por el candado de seguridad, no por RAFAM: se cortaron pedidos")
         foto = {
             "ruta": ruta_relativa(self.page.url, self.ambiente.url),

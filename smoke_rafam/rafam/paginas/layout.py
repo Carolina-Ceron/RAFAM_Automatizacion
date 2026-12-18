@@ -323,10 +323,24 @@ class Layout:
                 continue
         return ""
 
+    def titulo_encabezado(self) -> str:
+        return self._primer_texto_visible(S.TITULO_PANTALLA)
+
     def titulo(self) -> str:
-        titulo_heading = self._primer_texto_visible(S.TITULO_PANTALLA)
-        if titulo_heading:
-            return titulo_heading
-        if hasattr(S, "TITULO_PANTALLA_P"):
-            return self._primer_texto_visible(S.TITULO_PANTALLA_P)
-        return ""
+        """El párrafo se mira solo si no hay ningún h1, h2, h3 ni h4 visible."""
+        return self.titulo_encabezado() or self._titulo_en_parrafo()
+
+    def _titulo_en_parrafo(self) -> str:
+        """Primer párrafo visible del contenido, solo si está arriba de todo: antes de cualquier
+        campo, botón, tabla o card. Así no se confunde un texto cualquiera con el título."""
+        return _texto_limpio(self.page.evaluate("""contenido => {
+            const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+            for (const zona of document.querySelectorAll(contenido)) {
+                for (const el of zona.querySelectorAll('p, input, textarea, select, button, table, .MuiCard-root')) {
+                    if (!visible(el)) continue;
+                    if (el.tagName !== 'P') break;
+                    if (el.innerText.trim()) return el.innerText;
+                }
+            }
+            return '';
+        }""", S.CONTENIDO))

@@ -27,10 +27,10 @@ ASIDE_LINKS = (
 # ---------- Encabezado de cada pantalla ----------
 # Encabezado de cada pantalla
 TITULO_PANTALLA = "h1, h2, h3, h4"
-TITULO_PANTALLA_P = (
-    'div[class*="jss12"] > div[class*="jss"] '
-    '> div.MuiGrid-container > div.MuiGrid-item.MuiGrid-grid-xs-12 > p'
-)                        # ej: "Formulación"
+# En algunas pantallas el título es un párrafo común (<p>), ej. "Clasificador no Presupuestario - AXT".
+# Se busca por su lugar: en el contenido, debajo del breadcrumb. NO usar clases "jss...": RAFAM las
+# genera solo y cambian entre ambientes y versiones.
+CONTENIDO = 'header.MuiAppBar-root ~ div:not(:has(nav[aria-label="breadcrumb"]))'
 
 BREADCRUMB_ITEMS = 'nav[aria-label="breadcrumb"] li'          # ej: Presupuesto > Formulación Presupuestaria
 
