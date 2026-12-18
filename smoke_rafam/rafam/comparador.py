@@ -154,6 +154,9 @@ class Comparacion:
             return
         if ob.get("pantalla") and oo.get("pantalla"):
             self._comparar_pantalla(donde, ob["pantalla"], oo["pantalla"])
+        fallo = lambda op: (op.get("pantalla") or {}).get("estado") == "ERROR" and not op.get("cards")
+        if fallo(ob) or fallo(oo):
+            return      # la pantalla no se pudo ver: no se puede decir que falten o sobren cards
         captura = (oo.get("pantalla") or {}).get("captura")
         self._comparar_cards(donde, ob.get("cards", []), oo.get("cards", []), captura)
 

@@ -3,6 +3,8 @@ Punto de entrada. Comandos:
 
   python run.py sesion  --ambiente test    -> abre el navegador para loguearte a mano y guarda la sesión
   python run.py base                       -> recorre el ambiente base (test) y guarda su "foto"
+                                              (si tuvo errores, la guarda aparte y conserva la anterior)
+  python run.py base --aceptar-errores     -> usa igual esa foto con errores, sin volver a recorrer
   python run.py comparar                   -> recorre los demás ambientes y los compara contra la foto de test
   python run.py comparar --ambientes ambiente2 ambiente5   -> solo esos
   python run.py foto                       -> rehace la "foto" con lo último de cada ambiente, sin recorrer nada
@@ -49,28 +51,61 @@ def cmd_sesion(conf, args):
     print(f"Sesión guardada en {amb.archivo_sesion}")
 
 
-def cmd_base(conf, args):
+def leer_json(ruta):
+    return json.loads(ruta.read_text(encoding="utf-8"))
+
+
+def archivo_con_errores(conf):
+    return CARPETA_RESULTADOS / "base" / f"{conf.ambiente_base}_con_errores.json"
+
+
+def usar_como_base(conf, foto):
+    """Guarda la foto como referencia. La anterior se conserva solo si estaba sana."""
+    actual = archivo_base(conf)
+    if actual.exists() and not errores_propios(leer_json(actual)):
+        actual.replace(actual.with_name(f"{conf.ambiente_base}_anterior.json"))
+    guardar_json(actual, foto)
+
+
+def cmd_base(conf, args) -> bool:
+    """Devuelve False si la foto tuvo errores y por eso no reemplazó a la referencia."""
+    if getattr(args, "aceptar_errores", False):
+        if not archivo_con_errores(conf).exists():
+            raise SystemExit("No hay ninguna foto con errores guardada.")
+        usar_como_base(conf, leer_json(archivo_con_errores(conf)))
+        archivo_con_errores(conf).unlink()
+        print(f"Se usa como referencia la foto con errores: {archivo_base(conf)}")
+        return True
     amb = conf.ambiente(conf.ambiente_base)
     print(f"Recorriendo ambiente base: {amb.nombre}")
     carpeta = CARPETA_RESULTADOS / "base"
     foto = recorrer_ambiente(conf, amb, carpeta)
-    if archivo_base(conf).exists():     # conserva la foto anterior, por si esta salió mal
-        archivo_base(conf).replace(carpeta / f"{amb.nombre}_anterior.json")
-    guardar_json(archivo_base(conf), foto)
     problemas = errores_propios(foto)
-    total_cards = sum(len(o["cards"]) for o in foto["opciones"])
-    print(f"\nListo: {len(foto['opciones'])} opciones de menú y {total_cards} cards. Guardado en {archivo_base(conf)}")
+    destino = archivo_con_errores(conf) if problemas else archivo_base(conf)
     if problemas:
-        print(f"ATENCIÓN: {len(problemas)} pantallas con error en {amb.nombre} (ver el reporte al comparar):")
+        guardar_json(destino, foto)
+    else:
+        usar_como_base(conf, foto)
+    total_cards = sum(len(o["cards"]) for o in foto["opciones"])
+    print(f"\nListo: {len(foto['opciones'])} opciones de menú y {total_cards} cards. Guardado en {destino}")
+    if problemas:
+        print(f"ATENCIÓN: {len(problemas)} pantallas con error en {amb.nombre}:")
         for p in problemas:
             print(f"  - {p['donde']}: {p['error']}")
+        print("Esta foto NO se usa como referencia." + (" Se conserva la anterior." if archivo_base(conf).exists() else ""))
+        print("  Si fue un corte momentáneo:  python run.py base")
+        print("  Si esos errores son reales:  python run.py base --aceptar-errores")
+        return False
     print("Revisá a mano el JSON y algunas capturas: TODO se va a comparar contra esto.")
+    return True
 
 
 def cmd_comparar(conf, args):
     if not archivo_base(conf).exists():
         raise SystemExit("Primero hay que recorrer el ambiente base:  python run.py base")
     base = json.loads(archivo_base(conf).read_text(encoding="utf-8"))
+    if errores_propios(base):
+        print(f"ATENCIÓN: la foto de {conf.ambiente_base} tiene pantallas con error; la comparación puede ser engañosa.")
     nombres = args.ambientes or [a.nombre for a in conf.ambientes_a_comparar()]
     carpeta = CARPETA_RESULTADOS / datetime.now().strftime("%Y-%m-%d_%H-%M")
     resultados, fotos = {}, {}
@@ -113,7 +148,8 @@ def cmd_foto(conf, args):
 
 
 def cmd_todo(conf, args):
-    cmd_base(conf, args)
+    if not cmd_base(conf, args):
+        raise SystemExit("No se siguió con la comparación.")
     cmd_comparar(conf, args)
 
 
@@ -121,7 +157,8 @@ def main():
     p = argparse.ArgumentParser(description="Recorrido y comparación de ambientes RAFAM")
     sub = p.add_subparsers(dest="comando", required=True)
     s = sub.add_parser("sesion"); s.add_argument("--ambiente", required=True)
-    sub.add_parser("base")
+    sub.add_parser("base").add_argument("--aceptar-errores", action="store_true",
+                                        help="usar como referencia la última foto que tuvo errores")
     sub.add_parser("foto")
     for nombre in ("comparar", "todo"):
         c = sub.add_parser(nombre); c.add_argument("--ambientes", nargs="*")

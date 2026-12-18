@@ -85,6 +85,11 @@ def cobertura(base: dict, foto: dict) -> tuple[dict, list[str]]:
     de_mas += [_etiqueta_menu(o) for o in sobran]
     for b, o in pares:
         donde = _etiqueta_menu(b)
+        if b.get("cards") and (o.get("pantalla") or {}).get("estado") == "ERROR":
+            # La pantalla falló: lo que no se vea adentro es "Revisar", nunca "No está".
+            motivo = "No se pudo ver: " + "; ".join(o["pantalla"].get("errores", []))
+            for hb in _hojas(b):
+                estados[(id(b), hb["card"], hb["link"])] = ("revisar", motivo)
         if not b.get("cards") or not o.get("cards"):
             for hb in _hojas(b):
                 if not b.get("cards"):

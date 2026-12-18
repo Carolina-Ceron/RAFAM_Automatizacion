@@ -14,6 +14,9 @@ from .config import Ambiente, Configuracion
 from .paginas.layout import Layout, ruta_relativa
 from .paginas.login import PaginaLogin
 from .paginas.pagina_cards import PaginaCards
+from playwright.sync_api import Error as ErrorNavegador
+from playwright.sync_api import TimeoutError as TardoDemasiado
+
 from .seguridad import AccionProhibida, es_prohibido, ruta_prohibida
 
 class SesionNoIniciada(Exception):
@@ -22,6 +25,20 @@ class SesionNoIniciada(Exception):
 
 def _nombre_archivo(texto: str) -> str:
     return re.sub(r"[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ_-]+", "_", texto)[:80].strip("_")
+
+
+# Si una pantalla no carga: cuánto esperar antes de cada nuevo intento (2 esperas = 3 intentos).
+ESPERAS_SEGUNDOS = (10, 30)
+FALLAS_SEGUIDAS_MAX = 3
+
+
+class NoCargo(Exception):
+    """La pantalla no se pudo ver, ni reintentando. No dice nada sobre lo que hay adentro."""
+
+
+def _no_se_vio(e: Exception) -> dict:
+    return {"ruta": "", "titulo": "", "breadcrumb": [], "estado": "ERROR", "errores": [str(e)],
+            "advertencias": [], "captura": None, "no_se_vio": True}
 
 
 def _armar_opciones_menu(links: list[dict]) -> list[dict]:
@@ -56,14 +73,56 @@ class Recorredor:
         self.carpeta_capturas = carpeta_capturas
         self.carpeta_reporte = carpeta_reporte
         self.contador = 0
+        self._fallas_seguidas = 0
 
     # ---------- helpers ----------
     def _ir(self, url: str):
+        """Carga una pantalla. Si no responde bien, espera y la vuelve a cargar (nunca repite un clic)."""
         if ruta_prohibida(url):
             raise AccionProhibida(f"Ruta prohibida: {url}")
-        self.monitor.tomar()  # descarta errores de la pantalla anterior
-        self.page.goto(url)
-        self.layout.esperar_carga()
+        ruta = ruta_relativa(url, self.ambiente.url)
+        # Con varias fallas seguidas el ambiente está caído: no se espera más en cada pantalla.
+        caido = self._fallas_seguidas >= FALLAS_SEGUIDAS_MAX
+        esperas = () if caido else ESPERAS_SEGUNDOS
+        for intento in range(len(esperas) + 1):
+            self.monitor.tomar()            # descarta errores de la pantalla (o del intento) anterior
+            motivo = self._cargar(url, 5000 if caido else None)
+            if motivo is None:
+                self._fallas_seguidas = 0
+                self.layout.esperar_carga()
+                return
+            if intento < len(esperas):
+                self._log(f"   {ruta}: {motivo}. Se espera {esperas[intento]} s y se vuelve a cargar")
+                self.page.wait_for_timeout(esperas[intento] * 1000)
+        self._fallas_seguidas += 1
+        self._log(f"   {ruta}: {motivo}. No se pudo ver")
+        if self._fallas_seguidas == FALLAS_SEGUIDAS_MAX:
+            self._log("   Varias fallas seguidas: no se espera más en cada una")
+        raise NoCargo(f"No se pudo ver la pantalla {ruta}: {motivo}")
+
+    def _cargar(self, url: str, limite_ms: int | None) -> str | None:
+        """None si cargó bien; si no, el motivo. Deja la página en blanco para el próximo intento."""
+        try:
+            respuesta = self.page.goto(url, **({"timeout": limite_ms} if limite_ms else {}))
+            if respuesta is None or not (respuesta.status == 404 or respuesta.status >= 500):
+                return None
+            motivo = f"el servidor respondió {respuesta.status}"
+        except TardoDemasiado:
+            motivo = "no cargó a tiempo"
+        except ErrorNavegador as e:
+            motivo = str(e).splitlines()[0][:120]
+        try:
+            self.page.goto("about:blank")
+        except ErrorNavegador:
+            pass
+        return motivo
+
+    def _recargar(self, url: str):
+        """Vuelve a la pantalla de las cards después de un clic. Si no carga, la próxima card lo reintenta."""
+        try:
+            self._ir(url)
+        except NoCargo:
+            pass
 
     def _esperar_titulo(self, maximo_ms: int = 6000, pausa_ms: int = 300, espera_parrafo_ms: int = 2400) -> str:
         """Algunas pantallas muestran el título un rato después de cargar. Un título de verdad
@@ -174,6 +233,7 @@ class Recorredor:
             etiqueta = link.get("ruta_menu") or link["texto"]
             self._log(f"({n}/{len(links)}) {etiqueta}")
             foto["opciones"].append(self._recorrer_opcion(link))
+        self._ultima_pasada(foto["opciones"], links)
         foto["pedidos_bloqueados"] = self.candado.todos
         self._log(f"Pedidos cortados por el candado: {sum(self.candado.todos.values())}")
         for pedido, veces in self.candado.todos.items():
@@ -202,7 +262,11 @@ class Recorredor:
 
         url = urljoin(self.ambiente.url, href)
         try:
-            self._ir(url)
+            try:
+                self._ir(url)
+            except NoCargo as e:
+                opcion["pantalla"] = _no_se_vio(e)
+                return opcion
             url_pantalla = self.page.url
             opcion["pantalla"] = self._foto_pantalla(link["texto"])
 
@@ -241,23 +305,66 @@ class Recorredor:
                         nombre_base=f"{link['texto']}_{card['titulo']}",
                     )
 
+                card["url_pantalla"] = url_pantalla
                 opcion["cards"].append(card)
         except Exception as e:  # una pantalla rota no corta el recorrido
             opcion["error_recorrido"] = f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"
             self._log(f"   !! {opcion['error_recorrido']}")
         return opcion
 
+    # ---------- última pasada ----------
+    @staticmethod
+    def _sin_ver(x: dict) -> bool:
+        return bool((x.get("destino") or {}).get("no_se_vio"))
+
+    def _ultima_pasada(self, opciones: list[dict], links: list[dict]):
+        """Vuelve a lo que no se pudo ver. Solo hace los clics que no se habían llegado a hacer."""
+        pendientes = []
+        for i, op in enumerate(opciones):
+            pantalla = op.get("pantalla") or {}
+            fallo_servidor = any(e.startswith("HTTP 5") for e in pantalla.get("errores", []))
+            cosas = [x for c in op["cards"] for x in [c, *c["opciones"]] if self._sin_ver(x)]
+            if pantalla.get("no_se_vio") or fallo_servidor or cosas:
+                pendientes.append((i, fallo_servidor))
+        if not pendientes:
+            return
+        self._log(f"Última pasada: {len(pendientes)} pantallas que no se habían podido ver")
+        self._fallas_seguidas = 0
+        for i, fallo_servidor in pendientes:
+            op = opciones[i]
+            self._log(f"   {op['ruta_menu']}")
+            if not op["cards"]:                     # no se había visto nada: se recorre entera
+                opciones[i] = self._recorrer_opcion(links[i])
+                continue
+            if fallo_servidor:                      # las cards ya se probaron: solo se relee la pantalla
+                try:
+                    self._ir(urljoin(self.ambiente.url, links[i]["href"]))
+                    op["pantalla"] = self._foto_pantalla(op["texto"])
+                except NoCargo:
+                    pass
+            for c in op["cards"]:
+                if self._sin_ver(c):
+                    c["destino"] = self._probar_card_sin_subopciones(
+                        c["url_pantalla"], c["posicion"], c["titulo"], f"{op['texto']}_{c['titulo']}")
+                for x in c["opciones"]:
+                    if self._sin_ver(x):
+                        x["destino"] = self._abrir_opcion_card(
+                            c["url_pantalla"], c["posicion"], x["indice"], f"{op['texto']}_{c['titulo']}_{x['texto']}")
+
     def _salir_si_es_de_accion(self, url_pantalla: str):
         """Si un nombre inocente llevó a una pantalla de alta o edición, se va sin tocar nada."""
         if ruta_prohibida(self.page.url):
             ruta = ruta_relativa(self.page.url, self.ambiente.url)
-            self._ir(url_pantalla)
+            self._recargar(url_pantalla)
             raise AccionProhibida(f"Llevaba a una pantalla de acción ({ruta}); se salió sin tocar nada")
 
     def _abrir_opcion_card(self, url_pantalla: str, posicion_card: int, indice_opcion: int, nombre_base: str) -> dict:
         try:
             if self.page.url != url_pantalla:
-                self._ir(url_pantalla)
+                try:
+                    self._ir(url_pantalla)
+                except NoCargo as e:        # no se llegó a hacer clic: se puede probar en la última pasada
+                    return _no_se_vio(e)
             self.monitor.tomar()
             self.cards.abrir_opcion_card(posicion_card, indice_opcion)
             self.layout.esperar_carga()
@@ -266,7 +373,7 @@ class Recorredor:
             if self.page.url == url_pantalla:
                 foto["estado"] = "ERROR"
                 foto["errores"].append("Se hizo clic en la opción y no abrió otra pantalla")
-                self._ir(url_pantalla)  # recarga, por si quedó algo abierto encima
+                self._recargar(url_pantalla)  # por si quedó algo abierto encima
             return foto
         except Exception as e:
             return {
@@ -283,7 +390,10 @@ class Recorredor:
         """Entra a una card que es un link en sí misma. Si no abre nada, queda anotado como error."""
         try:
             if self.page.url != url_pantalla:
-                self._ir(url_pantalla)
+                try:
+                    self._ir(url_pantalla)
+                except NoCargo as e:        # no se llegó a hacer clic: se puede probar en la última pasada
+                    return _no_se_vio(e)
             self.monitor.tomar()
             self.cards.abrir_card(posicion_card)
             self.layout.esperar_carga()
@@ -292,7 +402,7 @@ class Recorredor:
             if self.page.url == url_pantalla:
                 foto["estado"] = "ERROR"
                 foto["errores"].append("Se hizo clic en la card y no abrió otra pantalla")
-                self._ir(url_pantalla)  # recarga, por si quedó algo abierto encima
+                self._recargar(url_pantalla)  # por si quedó algo abierto encima
             return foto
         except Exception as e:
             return {
